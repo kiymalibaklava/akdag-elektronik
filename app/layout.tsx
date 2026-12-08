@@ -1,4 +1,4 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import { Barlow, Barlow_Condensed } from 'next/font/google'
 import './globals.css'
 import Navbar from '@/components/Navbar'
@@ -24,6 +24,13 @@ const barlowCondensed = Barlow_Condensed({
 // Dynamic imports for non-critical global components to reduce initial bundle
 const WhatsAppButton = dynamic(() => import('@/components/WhatsAppButton'), { ssr: false })
 const KvkkBanner = dynamic(() => import('@/components/KvkkBanner'), { ssr: false })
+const PwaInstallProvider = dynamic(() => import('@/components/PwaInstallProvider'), { ssr: false })
+
+export const viewport: Viewport = {
+  themeColor: '#DA291C',
+  width: 'device-width',
+  initialScale: 1,
+}
 
 export const metadata: Metadata = {
   title: {
@@ -47,9 +54,18 @@ export const metadata: Metadata = {
       'max-snippet': -1,
     },
   },
+  manifest: '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    title: 'Akdağ Elektronik',
+    statusBarStyle: 'default',
+  },
   icons: {
-    icon: '/logo.png',
-    apple: '/logo.png',
+    icon: [
+      { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: '/icons/apple-touch-icon.png',
   },
   openGraph: {
     title: 'Akdağ Elektronik | Ses, Işık & Görüntü Sistemleri',
@@ -142,6 +158,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <Footer />
         <WhatsAppButton />
         <KvkkBanner />
+        <PwaInstallProvider />
       </body>
     </html>
   )

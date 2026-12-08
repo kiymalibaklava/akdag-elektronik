@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase'
 import AdminLoginForm from './AdminLoginForm'
 import BarcodeSvg, { BarcodeLabelModal } from './BarcodeSvg'
 import BarcodeScannerModal from './BarcodeScannerModal'
+import { PwaInstallButton } from './PwaInstallProvider'
 import type { User, Session, AuthChangeEvent } from '@supabase/supabase-js'
 import {
   ArrowLeft,
@@ -701,6 +702,9 @@ export default function TabletMagazaClient() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Telefona / Tablete İndir (PWA) */}
+            <PwaInstallButton label="Uygulamayı İndir" appName="Akdağ Mağaza" />
+
             {/* Müşteri Modu / Personel Modu */}
             <button
               type="button"
