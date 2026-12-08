@@ -89,9 +89,19 @@ export default function ProductFilters({ markalar, kullanimAlanlari, searchParam
   }
 
   const activeRootSlug = slugArray[0] || ''
+  const formSyncKey = JSON.stringify({
+    q: searchParams.q || '',
+    marka: searchParams.marka || '',
+    kullanim: searchParams.kullanim || '',
+    stok: searchParams.stok || '',
+    min: searchParams.min || '',
+    max: searchParams.max || '',
+    sirala: searchParams.sirala || 'yeni',
+  })
 
   const renderFormFields = (formId: string) => (
     <form
+      key={`${formId}-${formSyncKey}`}
       className="space-y-6"
       id={formId}
       action={clearFiltersUrl}

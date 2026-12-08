@@ -5,10 +5,6 @@ import { paytrTokenSchema } from '@/lib/api-schemas'
 import { rateLimit } from '@/lib/rate-limit'
 import { getClientIp } from '@/lib/request-ip'
 
-const PAYTR_MERCHANT_ID = process.env.PAYTR_MERCHANT_ID!
-const PAYTR_MERCHANT_KEY = process.env.PAYTR_MERCHANT_KEY!
-const PAYTR_MERCHANT_SALT = process.env.PAYTR_MERCHANT_SALT!
-
 export async function POST(req: NextRequest) {
   try {
     const merchantId = process.env.PAYTR_MERCHANT_ID
@@ -24,28 +20,40 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Çok fazla istek. Lütfen bir dakika sonra deneyin.' }, { status: 429 })
     }
 
-    const raw = await req.json()
-    const parsed = paytrTokenSchema.safeParse(raw)
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Geçersiz veri' }, { status: 400 })
+    // 1. Oturum Doğrulaması (Zorunlu)
+    const authHeader = req.headers.get('Authorization')
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null
+    if (!token) {
+      return NextResponse.json({ error: 'Ödeme başlatmak için oturum açmanız gerekiyor.' }, { status: 401 })
     }
 
-    const { siparis_no, ad_soyad, email, telefon, urunler } = parsed.data
-
-    // 1. Fiyat ve Sipariş Güvenliği: Sipariş ve tutar doğrudan veritabanından doğrulanır
     const supabaseAdmin = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY!,
       { auth: { autoRefreshToken: false, persistSession: false } }
     )
 
+    const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(token)
+    if (authErr || !authData?.user?.id) {
+      return NextResponse.json({ error: 'Geçersiz veya süresi dolmuş oturum.' }, { status: 401 })
+    }
+
+    const raw = await req.json()
+    const parsed = paytrTokenSchema.safeParse(raw)
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Geçersiz veri' }, { status: 400 })
+    }
+
+    const { siparis_no, ad_soyad, telefon, urunler } = parsed.data
+
+    // 2. Fiyat, Sipariş ve Sahiplik Güvenliği: Sipariş ve tutar doğrudan veritabanından doğrulanır
     const withHyphen = siparis_no.startsWith('AKD') && !siparis_no.includes('-')
       ? siparis_no.replace(/^AKD/, 'AKD-')
       : siparis_no
 
     const { data: dbSiparis, error: siparisErr } = await supabaseAdmin
       .from('siparisler')
-      .select('id, siparis_no, toplam_tutar, urunler, ad_soyad, email, telefon, teslimat_adresi, odeme_durumu')
+      .select('id, user_id, siparis_no, toplam_tutar, urunler, ad_soyad, email, telefon, teslimat_adresi, odeme_durumu')
       .or(`siparis_no.eq.${siparis_no},siparis_no.eq.${withHyphen}`)
       .maybeSingle()
 
@@ -53,12 +61,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Sipariş bulunamadı' }, { status: 404 })
     }
 
+    if (dbSiparis.user_id !== authData.user.id) {
+      return NextResponse.json({ error: 'Bu sipariş için ödeme başlatma yetkiniz yok.' }, { status: 403 })
+    }
+
     if (dbSiparis.odeme_durumu === 'odendi') {
       return NextResponse.json({ error: 'Bu siparişin ödemesi zaten tamamlanmıştır.' }, { status: 400 })
     }
 
     const verifiedTutar = Number(dbSiparis.toplam_tutar)
+    if (!Number.isFinite(verifiedTutar) || verifiedTutar <= 0) {
+      return NextResponse.json({ error: 'Geçersiz sipariş tutarı.' }, { status: 400 })
+    }
     const tutarKurus = Math.round(verifiedTutar * 100).toString()
+    const verifiedEmail = (dbSiparis.email || authData.user.email || '').trim()
+    if (!verifiedEmail) {
+      return NextResponse.json({ error: 'Sipariş e-posta adresi bulunamadı.' }, { status: 400 })
+    }
 
     const rawUrunler = Array.isArray(dbSiparis.urunler) && dbSiparis.urunler.length > 0
       ? dbSiparis.urunler
@@ -108,7 +127,7 @@ export async function POST(req: NextRequest) {
       merchantId,
       user_ip,
       merchant_oid,
-      email,
+      verifiedEmail,
       tutarKurus,
       sepetBase64,
       '0', // no_installment
@@ -128,11 +147,11 @@ export async function POST(req: NextRequest) {
       merchant_id: merchantId,
       user_ip,
       merchant_oid,
-      email,
+      email: verifiedEmail,
       payment_amount: tutarKurus,
       paytr_token: paytrToken,
       user_basket: sepetBase64,
-      debug_on: '1',
+      debug_on: test_mode,
       no_installment: '0',
       max_installment: '0',
       user_name,

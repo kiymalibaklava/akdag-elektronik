@@ -45,7 +45,8 @@ const DURUM_CONFIG: Record<string, { label: string; color: string; bg: string; i
   beklemede:     { label: 'Beklemede',     color: 'text-yellow-400', bg: 'bg-yellow-500/10 border-yellow-500/20', icon: Clock },
   onaylandi:     { label: 'Onaylandı',     color: 'text-blue-400',   bg: 'bg-blue-500/10 border-blue-500/20',   icon: CheckCircle },
   hazirlaniyor:  { label: 'Hazırlanıyor',  color: 'text-purple-400', bg: 'bg-purple-500/10 border-purple-500/20', icon: Package },
-  teslim_edildi: { label: 'Teslim Edildi', color: 'text-green-400',  bg: 'bg-green-500/10 border-green-500/20', icon: Truck },
+  kargolandi:    { label: 'Kargolandı',    color: 'text-cyan-400',   bg: 'bg-cyan-500/10 border-cyan-500/20',     icon: Truck },
+  teslim_edildi: { label: 'Teslim Edildi', color: 'text-green-400',  bg: 'bg-green-500/10 border-green-500/20', icon: CheckCircle },
   iptal:         { label: 'İptal',         color: 'text-red-400',    bg: 'bg-red-500/10 border-red-500/20',     icon: XCircle },
 }
 

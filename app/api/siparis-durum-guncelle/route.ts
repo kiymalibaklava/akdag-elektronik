@@ -8,6 +8,7 @@ import {
   siparisIptalHTML,
 } from '@/lib/email'
 import { sendEmail } from '@/lib/send-email'
+import { applyMasterStockChange } from '@/lib/stock-sync'
 
 const supabaseAdmin = () =>
   createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
@@ -38,6 +39,10 @@ export async function POST(req: NextRequest) {
     }
 
     const { id, durum, kargo_takip_no } = await req.json()
+    const ALLOWED_DURUMLAR = ['beklemede', 'onaylandi', 'hazirlaniyor', 'kargolandi', 'teslim_edildi', 'iptal']
+    if (!id || !ALLOWED_DURUMLAR.includes(durum)) {
+      return NextResponse.json({ error: 'Geçersiz sipariş ID veya durum değeri' }, { status: 400 })
+    }
     const db = supabaseAdmin()
 
     // 1. Sipariş bilgilerini al
@@ -54,32 +59,28 @@ export async function POST(req: NextRequest) {
     const eskiDurum = siparis.durum
     const yeniDurum = durum
 
-    // 2. Stok Yönetimi
-    if (eskiDurum !== 'iptal' && yeniDurum === 'iptal') {
-      // Sipariş iptal: stokları geri yükle
+    // 2. Stok Yönetimi (Merkezi stok motoru ile — taslak siparişlerde stok hiç düşülmediğinden geri eklenmez)
+    if (eskiDurum !== 'iptal' && eskiDurum !== 'taslak' && yeniDurum === 'iptal') {
       for (const item of (siparis.urunler as any[])) {
-        if (!item.urun_id) continue
-        const { data: urun } = await db.from('urunler').select('stok_adedi').eq('id', item.urun_id).single()
-        if (urun) {
-          const yeniStok = (urun.stok_adedi || 0) + item.adet
-          await db.from('urunler').update({
-            stok_adedi: yeniStok,
-            stok_durumu: yeniStok > 0 ? 'stokta' : 'tukendi',
-          }).eq('id', item.urun_id)
-        }
+        if (!item.urun_id || !item.adet) continue
+        await applyMasterStockChange({
+          urunId: item.urun_id,
+          delta: Math.abs(Number(item.adet)),
+          kaynak: 'iade_iptal',
+          referansNo: siparis.siparis_no,
+          aciklama: `Akdağ B2B Sipariş İptali (${siparis.siparis_no})`,
+        })
       }
-    } else if (eskiDurum === 'iptal' && yeniDurum !== 'iptal') {
-      // İptal edilmiş sipariş tekrar aktif: stokları düş
+    } else if (eskiDurum === 'iptal' && yeniDurum !== 'iptal' && yeniDurum !== 'taslak') {
       for (const item of (siparis.urunler as any[])) {
-        if (!item.urun_id) continue
-        const { data: urun } = await db.from('urunler').select('stok_adedi').eq('id', item.urun_id).single()
-        if (urun) {
-          const yeniStok = Math.max(0, (urun.stok_adedi || 0) - item.adet)
-          await db.from('urunler').update({
-            stok_adedi: yeniStok,
-            stok_durumu: yeniStok > 0 ? 'stokta' : 'tukendi',
-          }).eq('id', item.urun_id)
-        }
+        if (!item.urun_id || !item.adet) continue
+        await applyMasterStockChange({
+          urunId: item.urun_id,
+          delta: -Math.abs(Number(item.adet)),
+          kaynak: 'akdag_b2b',
+          referansNo: siparis.siparis_no,
+          aciklama: `İptalden Yeniden Aktifleştirme (${siparis.siparis_no})`,
+        })
       }
     }
 

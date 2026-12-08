@@ -54,6 +54,21 @@ export const bayiDavetSchema = z.object({
   telefon: z.string().max(50).optional().nullable(),
 })
 
+export const bayiBasvuruSchema = z.object({
+  firma_adi: z.string().trim().min(2, 'Firma adı en az 2 karakter olmalıdır').max(200),
+  yetkili_adi: z.string().trim().min(2, 'Yetkili adı en az 2 karakter olmalıdır').max(200),
+  vergi_dairesi: z.string().trim().min(2, 'Vergi dairesi zorunludur').max(120),
+  vergi_no: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/\D/g, ''))
+    .refine((v) => /^\d{10,11}$/.test(v), 'Vergi No 10 haneli (veya şahıs şirketi için TCKN 11 haneli) olmalıdır'),
+  telefon: z.string().trim().min(10, 'Geçerli bir telefon numarası giriniz').max(30),
+  email: z.string().trim().email('Geçerli bir e-posta adresi giriniz').max(320),
+  sehir: z.string().trim().min(2, 'Şehir zorunludur').max(100),
+  mesaj: z.string().trim().max(2000).optional().default(''),
+})
+
 export const sifreSifirlaSchema = z.object({
   email: z.string().email().max(320),
 })

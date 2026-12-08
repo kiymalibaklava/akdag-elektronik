@@ -11,6 +11,7 @@ import ProductGrid from '@/components/ProductGrid'
 import Pagination from '@/components/Pagination'
 import BannerCarousel from '@/components/BannerCarousel'
 import ProductFilters from '@/components/ProductFilters'
+import QuickSortSelect from '@/components/QuickSortSelect'
 import CategorySeoText from '@/components/CategorySeoText'
 import {
   HIERARCHY_DATA,
@@ -20,6 +21,7 @@ import {
 } from '@/lib/categories'
 import { getActiveBanners } from '@/lib/banner-service'
 import { PUBLIC_PRODUCT_FIELDS } from '@/lib/product-queries'
+import { dovizToTL, type KurData } from '@/lib/kur'
 import { getSiteUrl } from '@/lib/site-url'
 import { buildCanonicalUrl } from '@/lib/seo-utils'
 
@@ -34,7 +36,27 @@ function normalizeBrandName(m?: string): string {
   if (upper === 'ALLEN&HEALTH' || upper === 'ALLEN & HEALTH' || upper === 'ALLEN & HEATH' || upper === 'ALLEN AND HEATH') {
     return 'ALLEN&HEATH'
   }
+  if (upper === 'MACHTIG' || upper === 'MACKTIG') return 'MACHTİG'
   return trimmed
+}
+
+async function getServerKur(): Promise<KurData> {
+  try {
+    const res = await fetch('https://open.er-api.com/v6/latest/USD', { next: { revalidate: 3600 } })
+    if (res.ok) {
+      const json = await res.json()
+      const usdTry = Number(json?.rates?.TRY)
+      const usdEur = Number(json?.rates?.EUR)
+      if (usdTry > 0 && usdEur > 0) {
+        return {
+          USD: usdTry,
+          EUR: usdTry / usdEur,
+          guncelleme: json?.time_last_update_utc || null,
+        }
+      }
+    }
+  } catch {}
+  return { USD: 48.4, EUR: 56.2, guncelleme: null, fallback: true }
 }
 
 function getCategoryPathBreadcrumbs(slugArray: string[], marka?: string) {
@@ -95,7 +117,7 @@ interface ProductQueryFilters {
 const getCachedProducts = unstable_cache(
   async (from: number, to: number, cacheKey: string, filters: ProductQueryFilters) => {
     const sb = await createServerSupabaseClient()
-    let q = sb.from('urunler').select(PUBLIC_PRODUCT_FIELDS, { count: 'exact' })
+    let q = sb.from('urunler').select(PUBLIC_PRODUCT_FIELDS)
 
     if (filters.q) {
       q = q.or(`ad.ilike.%${filters.q}%,marka.ilike.%${filters.q}%,model_kodu.ilike.%${filters.q}%`)
@@ -107,47 +129,110 @@ const getCachedProducts = unstable_cache(
       else if (filters.categoryLevel === 3) q = q.in('urun_tipi', filters.targetNames)
     }
 
-    if (filters.min !== null && filters.min !== undefined && !isNaN(filters.min)) {
-      q = q.gte('fiyat', filters.min)
-    }
-    if (filters.max !== null && filters.max !== undefined && !isNaN(filters.max)) {
-      q = q.lte('fiyat', filters.max)
-    }
-    if (filters.stok && filters.stok !== 'tum') {
-      q = q.eq('stok_durumu', filters.stok)
-    }
     if (filters.marka && filters.marka !== 'tum') {
       const targetMarka = normalizeBrandName(filters.marka)
       if (targetMarka === 'ALLEN&HEATH') {
         q = q.or('marka.ilike.%ALLEN%HEATH%,marka.ilike.%ALLEN%HEALTH%')
       } else if (targetMarka === 'LD SYSTEMS') {
         q = q.ilike('marka', '%LD SYSTEM%')
+      } else if (targetMarka === 'MACHTİG') {
+        q = q.or('marka.ilike.%MACHTIG%,marka.ilike.%MACHTİG%,marka.ilike.%MACKTIG%')
       } else {
         q = q.ilike('marka', `%${targetMarka}%`)
       }
     }
+
     if (filters.kullanim && filters.kullanim !== 'tum') {
-      q = q.eq('kullanim_alani', filters.kullanim)
+      q = q.ilike('kullanim_alani', filters.kullanim.trim())
     }
 
+    const [{ data: rows, error }, kur] = await Promise.all([q.limit(2000), getServerKur()])
+    if (error || !rows) {
+      return { data: [], count: 0 }
+    }
+
+    const getPriceTL = (p: any): number | null => {
+      const rawPrice = Number(p.fiyat)
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) return null
+      return dovizToTL(rawPrice, p.para_birimi || 'TRY', kur)
+    }
+
+    let list = [...rows]
+
+    // Stok durumu filtresi (stok_durumu ve stok_adedi tutarlı eşleştirme)
+    if (filters.stok && filters.stok !== 'tum') {
+      list = list.filter((p: any) => {
+        const hasQty = typeof p.stok_adedi === 'number' && p.stok_adedi > 0
+        const isOut = p.stok_durumu === 'tukendi' || (typeof p.stok_adedi === 'number' && p.stok_adedi <= 0)
+        if (filters.stok === 'stokta') {
+          return !isOut && (p.stok_durumu === 'stokta' || hasQty)
+        }
+        if (filters.stok === 'siparise_gore') {
+          return p.stok_durumu === 'siparise_gore'
+        }
+        if (filters.stok === 'tukendi') {
+          return isOut
+        }
+        return true
+      })
+    }
+
+    // Gerçek TL cinsinden Min/Max fiyat filtresi (USD/EUR/TRY doğru karşılaştırma)
+    if (filters.min !== null && filters.min !== undefined && !isNaN(filters.min)) {
+      const minVal = filters.min
+      list = list.filter((p: any) => {
+        const tl = getPriceTL(p)
+        return tl !== null && tl >= minVal
+      })
+    }
+    if (filters.max !== null && filters.max !== undefined && !isNaN(filters.max)) {
+      const maxVal = filters.max
+      list = list.filter((p: any) => {
+        const tl = getPriceTL(p)
+        return tl !== null && tl <= maxVal
+      })
+    }
+
+    // Sıralama (Gerçek TL fiyatları + Türkçe alfabetik + Stok önceliği)
     if (filters.sirala === 'fiyat_artan') {
-      q = q.order('fiyat', { ascending: true, nullsFirst: false })
+      list.sort((a: any, b: any) => {
+        const pA = getPriceTL(a) ?? Infinity
+        const pB = getPriceTL(b) ?? Infinity
+        return pA - pB
+      })
     } else if (filters.sirala === 'fiyat_azalan') {
-      q = q.order('fiyat', { ascending: false, nullsFirst: false })
+      list.sort((a: any, b: any) => {
+        const pA = getPriceTL(a) ?? -1
+        const pB = getPriceTL(b) ?? -1
+        return pB - pA
+      })
     } else if (filters.sirala === 'ad_asc') {
-      q = q.order('ad', { ascending: true })
+      list.sort((a: any, b: any) => (a.ad || '').localeCompare(b.ad || '', 'tr'))
     } else if (filters.sirala === 'ad_desc') {
-      q = q.order('ad', { ascending: false })
+      list.sort((a: any, b: any) => (b.ad || '').localeCompare(a.ad || '', 'tr'))
     } else {
       // Varsayılan: Stokta olanlar her zaman önde, ardından en yeniler
-      q = q
-        .order('stok_adedi', { ascending: false, nullsFirst: false })
-        .order('created_at', { ascending: false })
+      list.sort((a: any, b: any) => {
+        const aIn = a.stok_durumu === 'stokta' || (typeof a.stok_adedi === 'number' && a.stok_adedi > 0) ? 1 : 0
+        const bIn = b.stok_durumu === 'stokta' || (typeof b.stok_adedi === 'number' && b.stok_adedi > 0) ? 1 : 0
+        if (bIn !== aIn) return bIn - aIn
+
+        const aQty = typeof a.stok_adedi === 'number' ? a.stok_adedi : -1
+        const bQty = typeof b.stok_adedi === 'number' ? b.stok_adedi : -1
+        if (bQty !== aQty) return bQty - aQty
+
+        const tA = a.created_at ? new Date(a.created_at).getTime() : 0
+        const tB = b.created_at ? new Date(b.created_at).getTime() : 0
+        return tB - tA
+      })
     }
 
-    return q.range(from, to)
+    const totalCount = list.length
+    const paged = list.slice(from, to + 1)
+
+    return { data: paged, count: totalCount }
   },
-  ['catalog-products-cache-v2'],
+  ['catalog-products-cache-v3'],
   { revalidate: 300, tags: ['products'] }
 )
 
@@ -159,12 +244,28 @@ const getCachedFilters = unstable_cache(
       .select('marka, kullanim_alani')
       .limit(5000)
 
-    const markalar = Array.from(new Set((data || []).map((r) => r.marka).filter(Boolean))).sort() as string[]
-    const kullanimAlanlari = Array.from(new Set((data || []).map((r) => r.kullanim_alani).filter(Boolean))).sort() as string[]
+    const brandMap = new Map<string, string>()
+    const kullanimMap = new Map<string, string>()
+
+    for (const r of data || []) {
+      if (r.marka) {
+        const norm = normalizeBrandName(r.marka)
+        const key = norm.toLocaleUpperCase('tr-TR')
+        if (!brandMap.has(key)) brandMap.set(key, norm)
+      }
+      if (r.kullanim_alani) {
+        const clean = r.kullanim_alani.trim()
+        const key = clean.toLocaleLowerCase('tr-TR')
+        if (clean && !kullanimMap.has(key)) kullanimMap.set(key, clean)
+      }
+    }
+
+    const markalar = Array.from(brandMap.values()).sort((a, b) => a.localeCompare(b, 'tr'))
+    const kullanimAlanlari = Array.from(kullanimMap.values()).sort((a, b) => a.localeCompare(b, 'tr'))
 
     return { markalar, kullanimAlanlari }
   },
-  ['product-filters'],
+  ['product-filters-v2'],
   { revalidate: 3600 }
 )
 
@@ -361,6 +462,15 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
       }
     : null
 
+  const buildWithoutParam = (removeKey: string) => {
+    const p = new URLSearchParams()
+    Object.entries(searchParams).forEach(([k, v]) => {
+      if (v && k !== removeKey && k !== 'sayfa') p.set(k, v)
+    })
+    const qs = p.toString()
+    return qs ? `${categoryPath}?${qs}` : categoryPath
+  }
+
   return (
     <div className="min-h-screen pb-24 bg-[#0A0A0A]">
       {/* Google Rich Snippets: BreadcrumbList, CollectionPage & ItemList */}
@@ -427,16 +537,16 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
               </p>
             ) : null}
 
-            {/* Aktif Filtre Rozetleri */}
+            {/* Aktif Filtre Rozetleri (Tek tek kaldırılabilir) */}
             {hasActiveFilters && (
               <div className="flex flex-wrap items-center gap-2 mt-4">
-                {filters.marka && (
+                {filters.marka && filters.marka !== 'tum' && (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-brand-red/10 border border-brand-red/25 rounded-full text-xs font-bold text-brand-red font-display tracking-wide">
                     <span>Marka: {filters.marka}</span>
                     <Link
-                      href={categoryPath}
+                      href={buildWithoutParam('marka')}
                       className="hover:bg-brand-red hover:text-white rounded-full p-0.5 transition-colors"
-                      title="Filtreyi Temizle"
+                      title="Marka Filtresini Kaldır"
                     >
                       <X size={12} />
                     </Link>
@@ -446,9 +556,21 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/5 border border-white/15 rounded-full text-xs font-bold text-white/80 font-display tracking-wide">
                     <span>Arama: &quot;{filters.q}&quot;</span>
                     <Link
-                      href={categoryPath}
+                      href={buildWithoutParam('q')}
                       className="hover:text-brand-red rounded-full p-0.5 transition-colors"
-                      title="Aramayı Temizle"
+                      title="Aramayı Kaldır"
+                    >
+                      <X size={12} />
+                    </Link>
+                  </span>
+                )}
+                {filters.kullanim && filters.kullanim !== 'tum' && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/5 border border-white/15 rounded-full text-xs font-bold text-white/80 font-display tracking-wide">
+                    <span>Alan: {filters.kullanim}</span>
+                    <Link
+                      href={buildWithoutParam('kullanim')}
+                      className="hover:text-brand-red rounded-full p-0.5 transition-colors"
+                      title="Kullanım Alanı Filtresini Kaldır"
                     >
                       <X size={12} />
                     </Link>
@@ -456,9 +578,46 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                 )}
                 {filters.stok && filters.stok !== 'tum' && (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/10 border border-emerald-500/25 rounded-full text-xs font-bold text-emerald-500 font-display tracking-wide">
-                    <span>{filters.stok === 'stokta' ? 'Sadece Stoktakiler' : 'Siparişe Göre'}</span>
+                    <span>{filters.stok === 'stokta' ? 'Sadece Stoktakiler' : filters.stok === 'siparise_gore' ? 'Siparişe Göre' : 'Tükendi'}</span>
+                    <Link
+                      href={buildWithoutParam('stok')}
+                      className="hover:bg-emerald-500 hover:text-white rounded-full p-0.5 transition-colors"
+                      title="Stok Filtresini Kaldır"
+                    >
+                      <X size={12} />
+                    </Link>
                   </span>
                 )}
+                {typeof filters.min === 'number' && !isNaN(filters.min) && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/5 border border-white/15 rounded-full text-xs font-bold text-white/80 font-display tracking-wide">
+                    <span>Min: {filters.min.toLocaleString('tr-TR')} ₺</span>
+                    <Link
+                      href={buildWithoutParam('min')}
+                      className="hover:text-brand-red rounded-full p-0.5 transition-colors"
+                      title="Minimum Fiyatı Kaldır"
+                    >
+                      <X size={12} />
+                    </Link>
+                  </span>
+                )}
+                {typeof filters.max === 'number' && !isNaN(filters.max) && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/5 border border-white/15 rounded-full text-xs font-bold text-white/80 font-display tracking-wide">
+                    <span>Max: {filters.max.toLocaleString('tr-TR')} ₺</span>
+                    <Link
+                      href={buildWithoutParam('max')}
+                      className="hover:text-brand-red rounded-full p-0.5 transition-colors"
+                      title="Maksimum Fiyatı Kaldır"
+                    >
+                      <X size={12} />
+                    </Link>
+                  </span>
+                )}
+                <Link
+                  href={categoryPath}
+                  className="text-xs font-body text-white/45 hover:text-brand-red underline underline-offset-2 ml-1 transition-colors"
+                >
+                  Tümünü Temizle
+                </Link>
               </div>
             )}
           </div>
@@ -531,19 +690,26 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
             ) : null}
           </div>
 
-          {/* Sonuç Sayacı & Sayfa Göstergesi */}
-          <div className="flex items-center justify-between mb-6 pb-4 border-b border-white/10">
-            <div className="font-display font-bold text-xs tracking-widest text-white/55 uppercase flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              <span>
-                TOPLAM <strong className="text-white ml-0.5">{count || 0}</strong> ÜRÜN LİSTELENİYOR
-              </span>
-            </div>
-            {count && count > 0 ? (
-              <div className="font-body text-xs text-white/45">
-                SAYFA {sayfa} / {totalPages}
+          {/* Sonuç Sayacı, Sayfa Göstergesi ve Hızlı Sıralama */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-white/10">
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="font-display font-bold text-xs tracking-widest text-white/55 uppercase flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span>
+                  TOPLAM <strong className="text-white ml-0.5">{count || 0}</strong> ÜRÜN LİSTELENİYOR
+                </span>
               </div>
-            ) : null}
+              {count && count > 0 ? (
+                <div className="font-body text-xs text-white/45">
+                  (SAYFA {sayfa} / {totalPages})
+                </div>
+              ) : null}
+            </div>
+            <QuickSortSelect
+              currentSort={sirala}
+              categoryPath={categoryPath}
+              searchParams={searchParams}
+            />
           </div>
 
           {/* Ürün Grid */}

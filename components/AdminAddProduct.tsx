@@ -60,6 +60,8 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
   const [bayiParaBirimi, setBayiParaBirimi] = useState('USD')
   const [marka, setMarka] = useState('')
   const [modelKodu, setModelKodu] = useState(initialData?.kod || '')
+  const [barkod, setBarkod] = useState('')
+  const [rafKodu, setRafKodu] = useState('')
   const [kullanimAlani, setKullanimAlani] = useState('')
   const [stokAdedi, setStokAdedi] = useState(initialData?.stokAdedi || '0')
   const [kritikStok, setKritikStok] = useState('5')
@@ -222,6 +224,8 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
       marka: marka.trim() || null,
       model_kodu: modelKodu.trim() || null,
       kullanim_alani: kullanimAlani.trim() || null,
+      ...(barkod.trim() ? { barkod: barkod.trim() } : {}),
+      ...(rafKodu.trim() ? { raf_kodu: rafKodu.trim() } : {}),
     }
 
     let existingUrun: any = null
@@ -395,6 +399,47 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+
+        {/* Barkod & Raf Kodu */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+          <div className="sm:col-span-2">
+            <label className="text-xs font-medium text-white/70 block mb-1.5">
+              Barkod Numarası (Opsiyonel)
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={barkod}
+                onChange={e => setBarkod(e.target.value)}
+                className="input-dark rounded-xl font-mono flex-1"
+                placeholder="EAN-13 / Code-128 veya otomatik üret"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const num = Math.floor(100000 + Math.random() * 900000)
+                  setBarkod(`AKD-${num}`)
+                }}
+                className="px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold uppercase tracking-wider whitespace-nowrap flex items-center gap-1"
+                title="Otomatik Akdağ barkodu oluştur"
+              >
+                <Sparkles size={13} />
+                Otomatik
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-white/70 block mb-1.5">Raf Kodu</label>
+            <input
+              type="text"
+              value={rafKodu}
+              onChange={e => setRafKodu(e.target.value)}
+              className="input-dark rounded-xl font-mono"
+              placeholder="Örn: A-12"
+            />
           </div>
         </div>
       </div>

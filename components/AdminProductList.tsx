@@ -20,7 +20,13 @@ import {
   AlertCircle,
   CheckCircle2,
   ImageIcon,
+  Barcode,
+  Printer,
+  Sparkles,
+  ScanLine,
 } from 'lucide-react'
+import BarcodeSvg, { BarcodeLabelModal } from './BarcodeSvg'
+import BarcodeScannerModal from './BarcodeScannerModal'
 import { PARA_BIRIMLERI } from '@/lib/kur'
 import { createClient } from '@/lib/supabase'
 import { KATEGORILER, KATEGORI_HIYERARSI } from '@/lib/categories'
@@ -50,6 +56,8 @@ interface Product {
   marka?: string | null
   kullanim_alani?: string | null
   is_featured?: boolean
+  barkod?: string | null
+  raf_kodu?: string | null
 }
 
 interface Props {
@@ -93,19 +101,83 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
   const [newPhotos, setNewPhotos] = useState<FileEntry[]>([])
   const [uploadError, setUploadError] = useState('')
   const [editLoading, setEditLoading] = useState(false)
+  const [barcodeModalProduct, setBarcodeModalProduct] = useState<Product | null>(null)
+  const [barcodeInput, setBarcodeInput] = useState('')
+  const [rafInput, setRafInput] = useState('')
+  const [barcodeSaving, setBarcodeSaving] = useState(false)
+  const [barcodeError, setBarcodeError] = useState('')
+  const [scannerOpen, setScannerOpen] = useState(false)
+  const [labelProduct, setLabelProduct] = useState<Product | null>(null)
+
+  const handleSaveBarcode = async (autoGenerate: boolean) => {
+    if (!barcodeModalProduct) return
+    setBarcodeSaving(true)
+    setBarcodeError('')
+    try {
+      const supabase = createClient()
+      const { data: { session } } = await supabase.auth.getSession()
+      const res = await fetch('/api/admin/magaza/barkod', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        },
+        body: JSON.stringify({
+          urun_id: barcodeModalProduct.id,
+          barkod: autoGenerate ? undefined : barcodeInput.trim(),
+          autoGenerate,
+          raf_kodu: rafInput.trim() || undefined,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setBarcodeError(data.error || 'Barkod kaydedilemedi')
+        setBarcodeSaving(false)
+        return
+      }
+      const updated: Product = {
+        ...barcodeModalProduct,
+        barkod: data.barkod,
+        raf_kodu: data.raf_kodu ?? barcodeModalProduct.raf_kodu,
+      }
+      setProducts(prev => prev.map(p => (p.id === updated.id ? updated : p)))
+      setBarcodeModalProduct(null)
+      setBarcodeInput('')
+      setRafInput('')
+      if (autoGenerate) {
+        setLabelProduct(updated)
+      }
+    } catch {
+      setBarcodeError('Sunucuya bağlanılamadı')
+    } finally {
+      setBarcodeSaving(false)
+    }
+  }
 
   const loadProducts = async () => {
     setLoading(true)
     const supabase = createClient()
-    let query = supabase.from('urunler').select(LIGHT_PRODUCT_FIELDS, { count: 'exact' })
+    let query = supabase.from('urunler').select(`${LIGHT_PRODUCT_FIELDS}, barkod, raf_kodu`, { count: 'exact' })
     if (searchQuery) {
-      query = query.or(`ad.ilike.%${searchQuery}%,kategori.ilike.%${searchQuery}%,marka.ilike.%${searchQuery}%`)
+      query = query.or(`ad.ilike.%${searchQuery}%,kategori.ilike.%${searchQuery}%,marka.ilike.%${searchQuery}%,barkod.ilike.%${searchQuery}%`)
     }
-    const { data, count, error } = await query
+    let { data, count, error } = await query
       .order('created_at', { ascending: false })
       .range(currentPage * ITEMS_PER_PAGE, (currentPage + 1) * ITEMS_PER_PAGE - 1)
+    if (error && (error.message?.includes('barkod') || error.code === '42703')) {
+      let fallback = supabase.from('urunler').select(LIGHT_PRODUCT_FIELDS, { count: 'exact' })
+      if (searchQuery) {
+        fallback = fallback.or(`ad.ilike.%${searchQuery}%,kategori.ilike.%${searchQuery}%,marka.ilike.%${searchQuery}%`)
+      }
+      const res = await fallback
+        .order('created_at', { ascending: false })
+        .range(currentPage * ITEMS_PER_PAGE, (currentPage + 1) * ITEMS_PER_PAGE - 1)
+      data = res.data as any
+      count = res.count
+      error = res.error
+    }
     if (!error && data) {
-      setProducts(data)
+      setProducts(data as any)
       setTotalCount(count || 0)
     }
     setLoading(false)
@@ -472,6 +544,26 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
                             {modelKod}
                           </span>
                         )}
+                        {product.barkod ? (
+                          <span className="font-mono text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded flex items-center gap-1">
+                            <Barcode size={11} />
+                            {product.barkod}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBarcodeModalProduct(product)
+                              setBarcodeInput('')
+                              setRafInput(product.raf_kodu || '')
+                              setBarcodeError('')
+                            }}
+                            className="text-[11px] font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 px-2 py-0.5 rounded flex items-center gap-1 transition-colors"
+                          >
+                            <Barcode size={11} />
+                            Barkod Ekle
+                          </button>
+                        )}
                         <span className="text-[11px] text-white/40 truncate">
                           {product.kategori}
                         </span>
@@ -514,6 +606,32 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
 
                   {/* Sağ Taraf: Aksiyon Butonları */}
                   <div className="flex items-center gap-1.5 flex-shrink-0 self-end sm:self-center">
+                    {/* Barkod Etiketi Yazdır / Düzenle */}
+                    {product.barkod ? (
+                      <button
+                        type="button"
+                        onClick={() => setLabelProduct(product)}
+                        className="w-9 h-9 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 flex items-center justify-center transition-all"
+                        title="Barkod Etiketi Yazdır"
+                      >
+                        <Printer size={14} />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBarcodeModalProduct(product)
+                          setBarcodeInput('')
+                          setRafInput(product.raf_kodu || '')
+                          setBarcodeError('')
+                        }}
+                        className="w-9 h-9 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/25 text-amber-300 flex items-center justify-center transition-all"
+                        title="Barkod Ekle / Otomatik Oluştur"
+                      >
+                        <Barcode size={14} />
+                      </button>
+                    )}
+
                     {/* Öne Çıkar Butonu */}
                     <button 
                       type="button"
@@ -917,6 +1035,117 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* BARKOD EKLE / OTOMATİK OLUŞTUR MODALI */}
+      {barcodeModalProduct && (
+        <div className="fixed inset-0 z-[95] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#141414] border border-white/15 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
+              <div>
+                <h3 className="font-display font-bold text-white uppercase tracking-wider text-sm">
+                  Barkod Ekle
+                </h3>
+                <p className="text-xs text-white/45 line-clamp-1 mt-0.5">{barcodeModalProduct.ad}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBarcodeModalProduct(null)}
+                className="p-1.5 text-white/40 hover:text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {barcodeError && (
+                <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 text-xs">
+                  {barcodeError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-white/70 block">
+                  Mevcut Ürün Barkodu (EAN / Code-128)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={barcodeInput}
+                    onChange={(e) => setBarcodeInput(e.target.value)}
+                    placeholder="Barkod okutun veya yazın..."
+                    className="input-dark rounded-xl font-mono flex-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setScannerOpen(true)}
+                    className="px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center"
+                    title="Kamera ile okut"
+                  >
+                    <ScanLine size={16} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-white/70 block">Raf Kodu (Opsiyonel)</label>
+                <input
+                  type="text"
+                  value={rafInput}
+                  onChange={(e) => setRafInput(e.target.value)}
+                  placeholder="Örn: A-12"
+                  className="input-dark rounded-xl font-mono"
+                />
+              </div>
+
+              {barcodeInput.trim() && <BarcodeSvg value={barcodeInput.trim()} height={46} />}
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={barcodeSaving || !barcodeInput.trim()}
+                  onClick={() => handleSaveBarcode(false)}
+                  className="w-full py-2.5 rounded-xl bg-brand-red hover:bg-brand-red-dark disabled:opacity-40 text-white text-xs font-display font-bold uppercase tracking-wider flex items-center justify-center gap-2"
+                >
+                  {barcodeSaving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                  Girilen Barkodu Kaydet
+                </button>
+
+                <button
+                  type="button"
+                  disabled={barcodeSaving}
+                  onClick={() => handleSaveBarcode(true)}
+                  className="w-full py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-display font-bold uppercase tracking-wider flex items-center justify-center gap-2"
+                >
+                  <Sparkles size={14} />
+                  Barkodu Yok → Otomatik Oluştur (AKD-XXXXXX)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {scannerOpen && (
+        <BarcodeScannerModal
+          title="Ürün Barkodu Okut"
+          onScan={(code) => {
+            setBarcodeInput(code)
+            setScannerOpen(false)
+          }}
+          onClose={() => setScannerOpen(false)}
+        />
+      )}
+
+      {labelProduct && labelProduct.barkod && (
+        <BarcodeLabelModal
+          barcode={labelProduct.barkod}
+          productName={labelProduct.ad}
+          brand={labelProduct.marka}
+          priceTl={labelProduct.para_birimi === 'TRY' ? labelProduct.fiyat : undefined}
+          shelfCode={labelProduct.raf_kodu}
+          onClose={() => setLabelProduct(null)}
+        />
       )}
     </div>
   )

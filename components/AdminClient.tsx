@@ -2,7 +2,8 @@
 
 import { useEffect, useState, useRef } from 'react'
 import { createClient } from '@/lib/supabase'
-import { LogOut, Package, Users, FileText, ShoppingBag, LayoutDashboard, Layers, Database, Mail, Hammer } from 'lucide-react'
+import { LogOut, Package, Users, FileText, ShoppingBag, LayoutDashboard, Layers, Database, Mail, Hammer, Tablet } from 'lucide-react'
+import Link from 'next/link'
 import dynamic from 'next/dynamic'
 
 const AdminDashboard = dynamic(() => import('./AdminDashboard'), {
@@ -201,10 +202,19 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
             <h1 className="font-display font-black text-4xl uppercase text-white">ADMİN PANELİ</h1>
             <p className="font-body text-white/30 text-sm mt-1">{user.email}</p>
           </div>
-          <button onClick={handleLogout}
-            className="flex items-center gap-2 text-white/30 hover:text-brand-red font-display font-semibold text-xs tracking-widest uppercase transition-colors">
-            <LogOut size={14} />Çıkış
-          </button>
+          <div className="flex items-center gap-3">
+            <Link
+              href="/admin/magaza"
+              className="flex items-center gap-2 px-4 py-2.5 bg-brand-red hover:bg-brand-red-dark text-white font-display font-bold text-xs tracking-widest uppercase transition-colors shadow-lg shadow-brand-red/20"
+            >
+              <Tablet size={15} />
+              Tablet Mağaza POS
+            </Link>
+            <button onClick={handleLogout}
+              className="flex items-center gap-2 text-white/30 hover:text-brand-red font-display font-semibold text-xs tracking-widest uppercase transition-colors">
+              <LogOut size={14} />Çıkış
+            </button>
+          </div>
         </div>
       </div>
 

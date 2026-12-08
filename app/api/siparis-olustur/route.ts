@@ -44,20 +44,17 @@ export async function POST(req: NextRequest) {
 
     const db = supabaseAdmin()
 
-    // 1. Sadece Onaylı Bayi Doğrulaması (B2B Zorunluluğu)
+    // 1. Zorunlu JWT Oturum ve Onaylı Bayi Doğrulaması (Body'deki user_id asla güven kaynağı değildir)
     const authHeader = req.headers.get('Authorization')
-    const token = authHeader ? authHeader.replace('Bearer ', '').trim() : null
-    let authUserId = user_id
-
-    if (token) {
-      const { data: authData } = await db.auth.getUser(token)
-      if (authData?.user?.id) {
-        authUserId = authData.user.id
-      }
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null
+    if (!token) {
+      return NextResponse.json({ error: 'Sipariş verebilmek için lütfen bayi girişi yapınız.' }, { status: 401 })
     }
 
-    if (!authUserId) {
-      return NextResponse.json({ error: 'Sipariş verebilmek için lütfen bayi girişi yapınız.' }, { status: 401 })
+    const { data: authData, error: authErr } = await db.auth.getUser(token)
+    const authUserId = authData?.user?.id
+    if (authErr || !authUserId) {
+      return NextResponse.json({ error: 'Oturumunuz geçersiz veya süresi dolmuş. Lütfen tekrar giriş yapın.' }, { status: 401 })
     }
 
     const { data: bayiKaydi } = await db
@@ -84,11 +81,18 @@ export async function POST(req: NextRequest) {
 
     const kurObj = { USD: dolarKuru, EUR: euroKuru, guncelleme: null }
 
-    // 3. Fiyat Manipülasyonu Koruması: Ürün fiyatlarını veritabanından doğrula
+    // 3. Fiyat Manipülasyonu & Stok Koruması: Ürün fiyatlarını (bayiye özel) ve stokları veritabanından doğrula
     const urunIds = urunler.map((u) => u.urun_id).filter(Boolean) as string[]
     const [{ data: dbUrunler }, { data: dbOzelFiyatlar }] = await Promise.all([
-      db.from('urunler').select('id, ad, fiyat, bayi_fiyati, para_birimi, bayi_para_birimi, fotograflar').in('id', urunIds),
-      db.from('urun_fiyatlari').select('urun_id, bayi_fiyati, para_birimi').in('urun_id', urunIds),
+      db
+        .from('urunler')
+        .select('id, ad, fiyat, bayi_fiyati, para_birimi, bayi_para_birimi, fotograflar, stok_durumu, stok_adedi')
+        .in('id', urunIds),
+      db
+        .from('urun_fiyatlari')
+        .select('urun_id, bayi_fiyati, para_birimi')
+        .eq('bayi_id', bayiKaydi.id)
+        .in('urun_id', urunIds),
     ])
 
     const verifiedUrunler: any[] = []
@@ -98,6 +102,17 @@ export async function POST(req: NextRequest) {
       const dbUrun = dbUrunler?.find((u) => u.id === item.urun_id)
       if (!dbUrun) {
         return NextResponse.json({ error: `Ürün bulunamadı veya satıştan kaldırıldı: ${item.ad}` }, { status: 400 })
+      }
+
+      if (dbUrun.stok_durumu === 'tukendi') {
+        return NextResponse.json({ error: `"${dbUrun.ad}" ürünü şu anda stokta bulunmamaktadır.` }, { status: 400 })
+      }
+
+      if (typeof dbUrun.stok_adedi === 'number' && dbUrun.stok_adedi < item.adet) {
+        return NextResponse.json(
+          { error: `"${dbUrun.ad}" ürünü için yeterli stok yok (Mevcut stok: ${dbUrun.stok_adedi} adet).` },
+          { status: 400 }
+        )
       }
 
       const ozelFiyat = dbOzelFiyatlar?.find((f) => f.urun_id === item.urun_id)
@@ -237,7 +252,7 @@ export async function POST(req: NextRequest) {
         const adminEmail = process.env.ADMIN_EMAIL || 'info@akdagelektronik.com.tr'
         await sendEmail(
           adminEmail,
-          `🔔 Yeni Sipariş: ${siparis.siparis_no} — ${toplam_tutar.toLocaleString('tr-TR')} ₺`,
+          `🔔 Yeni Sipariş: ${siparis.siparis_no} — ${verifiedTotal.toLocaleString('tr-TR')} ₺`,
           adminBildirimHTML(emailData)
         )
       } catch (mailErr) {

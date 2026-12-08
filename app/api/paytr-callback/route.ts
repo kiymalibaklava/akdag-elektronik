@@ -3,9 +3,7 @@ import crypto from 'crypto'
 import { createClient } from '@supabase/supabase-js'
 import { odemeOnaylandiHTML, siparisIptalHTML } from '@/lib/email'
 import { sendEmail } from '@/lib/send-email'
-
-const PAYTR_MERCHANT_KEY = process.env.PAYTR_MERCHANT_KEY!
-const PAYTR_MERCHANT_SALT = process.env.PAYTR_MERCHANT_SALT!
+import { applyMasterStockChange } from '@/lib/stock-sync'
 
 export async function POST(req: NextRequest) {
   const merchantKey = process.env.PAYTR_MERCHANT_KEY
@@ -69,55 +67,57 @@ export async function POST(req: NextRequest) {
       return new NextResponse('OK', { status: 200, headers: { 'Content-Type': 'text/plain' } })
     }
 
-    // 3. Idempotency Koruması: Zaten ödenmiş siparişi tekrar işleme, müşteri bildirimini mükerrer gönderme
+    // 3. Idempotency ve Tutar Doğrulaması
     if (siparis.odeme_durumu === 'odendi') {
       return new NextResponse('OK', { status: 200, headers: { 'Content-Type': 'text/plain' } })
     }
 
     const isSuccess = status === 'success'
+    const expectedKurus = Math.round(Number(siparis.toplam_tutar) * 100)
+    const paidKurus = Number(total_amount)
 
-    // 4. Sipariş Durumunu Güncelle
-    await supabase
-      .from('siparisler')
-      .update({
-        odeme_durumu: isSuccess ? 'odendi' : 'iptal',
-        durum: isSuccess ? 'onaylandi' : 'iptal',
-        notlar: isSuccess
-          ? undefined
-          : `PayTR Ödeme Başarısız: [${failed_reason_code || 'HATA'}] ${failed_reason_msg || 'İşlem tamamlanamadı'}`,
-        updated_at: new Date().toISOString(),
+    if (isSuccess && (!Number.isFinite(paidKurus) || paidKurus + 1 < expectedKurus)) {
+      console.error('[PayTR Callback] Tutar uyuşmazlığı!', {
+        merchant_oid,
+        expectedKurus,
+        paidKurus,
       })
-      .eq('id', siparis.id)
+      return new NextResponse('PAYTR_AMOUNT_MISMATCH', { status: 400 })
+    }
 
-    // 5. Başarılı ödemede stokları güvenli ve atomik şekilde düş
+    // 4. Atomik Durum Güncellemesi (Eşzamanlı çift webhook gelirse stokun iki kez düşmesini engeller)
+    const updatePayload: Record<string, any> = {
+      odeme_durumu: isSuccess ? 'odendi' : 'iptal',
+      durum: isSuccess ? 'onaylandi' : 'iptal',
+      updated_at: new Date().toISOString(),
+    }
+    if (!isSuccess) {
+      updatePayload.notlar = `PayTR Ödeme Başarısız: [${failed_reason_code || 'HATA'}] ${failed_reason_msg || 'İşlem tamamlanamadı'}`
+    }
+
+    const { data: lockedRows } = await supabase
+      .from('siparisler')
+      .update(updatePayload)
+      .eq('id', siparis.id)
+      .neq('odeme_durumu', 'odendi')
+      .select('id')
+
+    if (!lockedRows || lockedRows.length === 0) {
+      return new NextResponse('OK', { status: 200, headers: { 'Content-Type': 'text/plain' } })
+    }
+
+    // 5. Başarılı ödemede stokları merkezi atomik stok motoruyla düş (Akdağ + Ortak Sescim sync)
     if (isSuccess && Array.isArray(siparis.urunler)) {
       try {
         for (const item of siparis.urunler) {
           if (!item.urun_id || !item.adet) continue
-          const { error: rpcErr } = await supabase.rpc('atomic_stok_dusur', {
-            p_urun_id: item.urun_id,
-            p_adet: item.adet,
+          await applyMasterStockChange({
+            urunId: item.urun_id,
+            delta: -Math.abs(Number(item.adet)),
+            kaynak: 'akdag_b2b',
+            referansNo: siparis.siparis_no,
+            aciklama: `Akdağ B2B PayTR Satışı (${siparis.ad_soyad || 'Bayi'})`,
           })
-
-          if (rpcErr) {
-            const { data: urun } = await supabase
-              .from('urunler')
-              .select('stok_adedi')
-              .eq('id', item.urun_id)
-              .single()
-
-            if (urun && typeof urun.stok_adedi === 'number') {
-              const kalan = Math.max(0, urun.stok_adedi - Number(item.adet))
-              const nextDurum = kalan <= 0 ? 'tukendi' : 'stokta'
-              await supabase
-                .from('urunler')
-                .update({
-                  stok_adedi: kalan,
-                  stok_durumu: nextDurum,
-                })
-                .eq('id', item.urun_id)
-            }
-          }
         }
       } catch (stokErr) {
         console.error('[PayTR Callback] Stok düşülürken hata:', stokErr)
@@ -139,7 +139,7 @@ export async function POST(req: NextRequest) {
         )
 
         // Yönetici tahsilat bildirimi
-        const adminEmail = process.env.ADMIN_EMAIL || 'info@akdagelektronik.com'
+        const adminEmail = process.env.ADMIN_EMAIL || 'info@akdagelektronik.com.tr'
         await sendEmail(
           adminEmail,
           `💳 PayTR Tahsilatı: ${siparis.siparis_no} — ${Number(siparis.toplam_tutar).toLocaleString('tr-TR')} ₺`,

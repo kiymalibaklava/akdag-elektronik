@@ -108,11 +108,15 @@ export default function AdminBayiYonetim({ activeTab }: Props) {
 
     await supabase.from('bayiler').update({ onaylandi: yeniDurum }).eq('id', bayi.id)
 
-    // Bayiye e-posta bildirimi gönder
+    // Bayiye e-posta bildirimi gönder (Admin oturum token'ı ile)
     try {
+      const { data: { session } } = await supabase.auth.getSession()
       await fetch('/api/bayi-durum-bildirim', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        },
         body: JSON.stringify({
           bayi_id: bayi.id,
           firma_adi: bayi.firma_adi,
@@ -139,12 +143,16 @@ export default function AdminBayiYonetim({ activeTab }: Props) {
   const updateBasvuruDurum = async (id: string, durum: string, basvuru?: Basvuru) => {
     setActionLoading(id)
     
-    // Onaylama işlemi ise, önce e-posta davetini ve bayi oluşturmayı deniyoruz.
+    // Onaylama işlemi ise, önce admin oturumuyla e-posta davetini ve bayi oluşturmayı deniyoruz.
     if (durum === 'onaylandi' && basvuru) {
       try {
+        const { data: { session } } = await supabase.auth.getSession()
         const res = await fetch('/api/bayi-davet', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+          },
           body: JSON.stringify({
             email: basvuru.email,
             firma_adi: basvuru.firma_adi,

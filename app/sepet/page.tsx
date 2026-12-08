@@ -209,10 +209,10 @@ export default function SepetPage() {
       const data = await res.json()
       if (!res.ok) { setError(data.error || 'Sipariş oluşturulamadı.'); setBusy(false); return }
 
-      // PayTR token isteği (Sepet silinmez, ödeme başarıyla tamamlandığında /odeme/basarili sayfasında temizlenir)
+      // PayTR token isteği (Yetkili oturum token'ı ile gönderilir; sepet /odeme/basarili sayfasında temizlenir)
       const payRes = await fetch('/api/paytr', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: reqHeaders,
         body: JSON.stringify({
           siparis_no: data.siparis_no,
           tutar: total,
