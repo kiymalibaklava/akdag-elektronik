@@ -25,6 +25,61 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
+    const db = createAkdagAdminClient()
+
+    // ── TOPLU OTOMATİK BARKOD ÜRETME ──
+    if (body?.action === 'batch_generate') {
+      const urunIds: string[] = Array.isArray(body?.urun_ids)
+        ? Array.from(new Set(body.urun_ids.map((id: unknown) => String(id || '').trim()).filter(Boolean)))
+        : []
+
+      if (urunIds.length === 0) {
+        return NextResponse.json({ error: 'Barkod üretilecek ürün seçiniz.' }, { status: 400 })
+      }
+      if (urunIds.length > 50) {
+        return NextResponse.json({ error: 'Tek seferde en fazla 50 ürüne barkod üretilebilir.' }, { status: 400 })
+      }
+
+      const assigned: Array<{ id: string; ad: string; barkod: string }> = []
+
+      for (const uid of urunIds) {
+        const { data: existing } = await db
+          .from('urunler')
+          .select('id, ad, barkod')
+          .eq('id', uid)
+          .maybeSingle()
+
+        if (!existing) continue
+        if (existing.barkod && String(existing.barkod).trim()) {
+          assigned.push({ id: existing.id, ad: existing.ad, barkod: existing.barkod })
+          continue
+        }
+
+        const newCode = await generateUniqueBarcode(db)
+        const { data: upd, error: updErr } = await db
+          .from('urunler')
+          .update({ barkod: newCode, updated_at: new Date().toISOString() })
+          .eq('id', uid)
+          .select('id, ad, barkod')
+          .single()
+
+        if (!updErr && upd) {
+          assigned.push({ id: upd.id, ad: upd.ad, barkod: upd.barkod })
+        }
+      }
+
+      try {
+        revalidateTag('products')
+      } catch {}
+
+      return NextResponse.json({
+        success: true,
+        count: assigned.length,
+        items: assigned,
+      })
+    }
+
+    // ── TEKLİ BARKOD / RAF KODU GÜNCELLEME ──
     const urunId = String(body?.urun_id || '').trim()
     const autoGenerate = Boolean(body?.autoGenerate)
     const rawBarkod = typeof body?.barkod === 'string' ? body.barkod.trim() : ''
@@ -33,8 +88,6 @@ export async function POST(req: NextRequest) {
     if (!urunId) {
       return NextResponse.json({ error: 'Ürün ID zorunludur' }, { status: 400 })
     }
-
-    const db = createAkdagAdminClient()
 
     let finalBarkod = rawBarkod
     if (autoGenerate || !finalBarkod) {
@@ -51,7 +104,6 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Barkod 3 ile 64 karakter arasında olmalıdır.' }, { status: 400 })
       }
 
-      // Başka bir üründe aynı barkod var mı kontrol et
       const { data: conflict, error: checkErr } = await db
         .from('urunler')
         .select('id, ad')

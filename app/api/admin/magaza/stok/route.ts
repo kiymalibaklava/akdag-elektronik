@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 export const dynamic = 'force-dynamic'
+
 import {
   applyMasterStockChange,
   createAkdagAdminClient,
@@ -17,6 +18,7 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url)
     const kaynak = searchParams.get('kaynak') || ''
+    const urunIdFilter = (searchParams.get('urun_id') || '').trim()
     const limit = Math.min(100, Math.max(1, Number(searchParams.get('limit') || '40')))
 
     const db = createAkdagAdminClient()
@@ -28,6 +30,9 @@ export async function GET(req: NextRequest) {
 
     if (kaynak && kaynak !== 'hepsi') {
       q = q.eq('kaynak', kaynak)
+    }
+    if (urunIdFilter) {
+      q = q.eq('urun_id', urunIdFilter)
     }
 
     const { data, error } = await q
@@ -72,6 +77,105 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json()
+    const db = createAkdagAdminClient()
+
+    // ── TOPLU SERİ MAL KABUL / SERİ RAF SAYIMI ──
+    if (body?.action === 'batch') {
+      const mode = body?.mode === 'sayim' ? 'sayim' : 'mal_kabul'
+      const rawItems = Array.isArray(body?.items) ? body.items : []
+      const aciklamaGenel =
+        typeof body?.aciklama === 'string' && body.aciklama.trim()
+          ? body.aciklama.trim().slice(0, 200)
+          : mode === 'sayim'
+            ? 'Tablet Seri Raf Sayımı'
+            : 'Tablet Seri Mal Kabul'
+
+      if (rawItems.length === 0) {
+        return NextResponse.json({ error: 'İşlenecek ürün listesi boş.' }, { status: 400 })
+      }
+      if (rawItems.length > 100) {
+        return NextResponse.json({ error: 'Tek seferde en fazla 100 kalem işlenebilir.' }, { status: 400 })
+      }
+
+      const ids = Array.from(new Set(rawItems.map((i: any) => String(i.urun_id || '')).filter(Boolean)))
+      const { data: currentRows } = await db
+        .from('urunler')
+        .select('id, ad, stok_adedi')
+        .in('id', ids)
+      const currentMap = new Map<string, { ad: string; stok_adedi: number }>()
+      for (const r of currentRows || []) {
+        currentMap.set(r.id, { ad: r.ad, stok_adedi: Number(r.stok_adedi ?? 0) })
+      }
+
+      const results: Array<{
+        urun_id: string
+        ad: string
+        eski_stok: number
+        yeni_stok: number
+        delta: number
+        sescimMode: string
+      }> = []
+
+      for (const item of rawItems) {
+        const uid = String(item.urun_id || '').trim()
+        const qty = Math.trunc(Number(item.adet))
+        if (!uid || !Number.isFinite(qty)) continue
+        const cur = currentMap.get(uid)
+        if (!cur) continue
+
+        let delta = 0
+        let kaynak: StockChangeSource = 'mal_kabul'
+        let note = aciklamaGenel
+
+        if (mode === 'mal_kabul') {
+          if (qty <= 0) continue
+          delta = qty
+          kaynak = 'mal_kabul'
+          note = `${aciklamaGenel} (+${qty})`
+        } else {
+          if (qty < 0) continue
+          delta = qty - cur.stok_adedi
+          if (delta === 0) {
+            results.push({
+              urun_id: uid,
+              ad: cur.ad,
+              eski_stok: cur.stok_adedi,
+              yeni_stok: cur.stok_adedi,
+              delta: 0,
+              sescimMode: 'degismedi',
+            })
+            continue
+          }
+          kaynak = 'sayim'
+          note = `${aciklamaGenel} (${cur.stok_adedi} → ${qty})`
+        }
+
+        const res = await applyMasterStockChange({
+          urunId: uid,
+          delta,
+          kaynak,
+          aciklama: note,
+          userId: admin.userId,
+        })
+
+        results.push({
+          urun_id: uid,
+          ad: cur.ad,
+          eski_stok: res.eski_stok,
+          yeni_stok: res.yeni_stok,
+          delta,
+          sescimMode: res.sescimMode,
+        })
+      }
+
+      return NextResponse.json({
+        success: true,
+        processedCount: results.length,
+        results,
+      })
+    }
+
+    // ── TEKLİ HIZLI STOK İŞLEMİ ──
     const urunId = String(body?.urun_id || '').trim()
     const islem = String(body?.islem || 'ekle') // 'ekle' | 'cikar' | 'sayim'
     const adet = Math.trunc(Number(body?.adet))
@@ -88,7 +192,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Sayım adedi negatif olamaz.' }, { status: 400 })
     }
 
-    const db = createAkdagAdminClient()
     let delta = 0
     let kaynak: StockChangeSource = 'mal_kabul'
     let defaultAciklama = ''
@@ -128,6 +231,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      eskiStok: result.eski_stok,
+      yeniStok: result.yeni_stok,
       ...result,
     })
   } catch (e) {

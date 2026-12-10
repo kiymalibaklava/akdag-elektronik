@@ -1,12 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 export const dynamic = 'force-dynamic'
+
 import crypto from 'crypto'
 import {
   applyMasterStockChange,
   createAkdagAdminClient,
   verifyAdminFromRequest,
 } from '@/lib/stock-sync'
+import {
+  computeZReportSummary,
+  getRemainingRefundableQty,
+  validateSplitPayments,
+  type IadeKalemKaydi,
+  type MagazaSatisRow,
+  type OdemeParca,
+  type TekilOdemeTipi,
+} from '@/lib/magaza-pos-utils'
 
 function generateSatisNo(): string {
   const now = new Date()
@@ -17,6 +27,43 @@ function generateSatisNo(): string {
   return `MGZ-${yy}${mm}${dd}-${rnd}`
 }
 
+const SELECT_V2 =
+  'id, satis_no, kalemler, ara_toplam, iskonto, toplam_tutar, odeme_tipi, odeme_detay, nakit_alinan, para_ustu, musteri_adi, musteri_telefon, bayi_id, fiyat_profili, iade_kalemler, iade_toplam, notlar, durum, created_at'
+
+const SELECT_V1 =
+  'id, satis_no, kalemler, ara_toplam, iskonto, toplam_tutar, odeme_tipi, musteri_adi, notlar, durum, created_at'
+
+function resolveDateRange(preset: string, fromParam: string, toParam: string): { fromIso: string | null; toIso: string | null } {
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
+
+  if (preset === 'today') {
+    return { fromIso: startOfToday.toISOString(), toIso: null }
+  }
+  if (preset === 'yesterday') {
+    const startYesterday = new Date(startOfToday)
+    startYesterday.setDate(startYesterday.getDate() - 1)
+    return { fromIso: startYesterday.toISOString(), toIso: startOfToday.toISOString() }
+  }
+  if (preset === 'week') {
+    const startWeek = new Date(startOfToday)
+    const day = startWeek.getDay()
+    const diff = day === 0 ? 6 : day - 1
+    startWeek.setDate(startWeek.getDate() - diff)
+    return { fromIso: startWeek.toISOString(), toIso: null }
+  }
+  if (preset === 'month') {
+    const startMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
+    return { fromIso: startMonth.toISOString(), toIso: null }
+  }
+  if (preset === 'custom') {
+    const fromIso = fromParam ? new Date(`${fromParam}T00:00:00`).toISOString() : null
+    const toIso = toParam ? new Date(`${toParam}T23:59:59.999`).toISOString() : null
+    return { fromIso, toIso }
+  }
+  return { fromIso: null, toIso: null }
+}
+
 export async function GET(req: NextRequest) {
   try {
     const admin = await verifyAdminFromRequest(req)
@@ -25,47 +72,102 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url)
-    const limit = Math.min(100, Math.max(1, Number(searchParams.get('limit') || '30')))
+    const limit = Math.min(500, Math.max(1, Number(searchParams.get('limit') || '100')))
+    const range = (searchParams.get('range') || 'today').trim() // 'today' | 'yesterday' | 'week' | 'month' | 'custom' | 'all'
+    const fromParam = (searchParams.get('from') || '').trim()
+    const toParam = (searchParams.get('to') || '').trim()
+    const qText = (searchParams.get('q') || '').trim()
+    const odemeTipiFilter = (searchParams.get('odemeTipi') || '').trim()
+    const durumFilter = (searchParams.get('durum') || '').trim()
 
     const db = createAkdagAdminClient()
-    const { data, error } = await db
-      .from('magaza_satislari')
-      .select('id, satis_no, kalemler, ara_toplam, iskonto, toplam_tutar, odeme_tipi, musteri_adi, notlar, durum, created_at')
-      .order('created_at', { ascending: false })
-      .limit(limit)
+    const { fromIso, toIso } = resolveDateRange(range, fromParam, toParam)
 
-    if (error) {
-      if (error.message.includes('magaza_satislari')) {
-        return NextResponse.json({
-          items: [],
-          todaySummary: { count: 0, total: 0, nakit: 0, kart_pos: 0, havale: 0, cari: 0 },
-          migrationRequired: true,
-        })
+    const buildQuery = (cols: string) => {
+      let query = db
+        .from('magaza_satislari')
+        .select(cols)
+        .order('created_at', { ascending: false })
+        .limit(limit)
+
+      if (fromIso) query = query.gte('created_at', fromIso)
+      if (toIso) query = query.lte('created_at', toIso)
+      if (odemeTipiFilter && odemeTipiFilter !== 'hepsi') {
+        query = query.eq('odeme_tipi', odemeTipiFilter)
       }
-      return NextResponse.json({ error: error.message }, { status: 400 })
+      if (durumFilter && durumFilter !== 'hepsi') {
+        query = query.eq('durum', durumFilter)
+      }
+      if (qText) {
+        const clean = qText.replace(/,/g, ' ')
+        query = query.or(`satis_no.ilike.%${clean}%,musteri_adi.ilike.%${clean}%,notlar.ilike.%${clean}%`)
+      }
+      return query
     }
 
-    const startOfDay = new Date()
-    startOfDay.setHours(0, 0, 0, 0)
+    let v2MigrationMissing = false
+    let res = await buildQuery(SELECT_V2)
 
-    const todaySummary = { count: 0, total: 0, nakit: 0, kart_pos: 0, havale: 0, cari: 0 }
-    for (const s of data || []) {
-      if (s.durum !== 'tamamlandi') continue
-      if (new Date(s.created_at) >= startOfDay) {
-        const amt = Number(s.toplam_tutar) || 0
-        todaySummary.count += 1
-        todaySummary.total += amt
-        if (s.odeme_tipi === 'nakit') todaySummary.nakit += amt
-        else if (s.odeme_tipi === 'kart_pos') todaySummary.kart_pos += amt
-        else if (s.odeme_tipi === 'havale') todaySummary.havale += amt
-        else if (s.odeme_tipi === 'cari') todaySummary.cari += amt
+    if (res.error) {
+      if (res.error.message.includes('magaza_satislari')) {
+        const emptySummary = computeZReportSummary([])
+        return NextResponse.json({
+          items: [],
+          summary: emptySummary,
+          todaySummary: { count: 0, total: 0, nakit: 0, kart_pos: 0, havale: 0, cari: 0 },
+          migrationRequired: true,
+          v2MigrationMissing: false,
+        })
+      }
+      // POS v2 kolonları henüz eklenmemişse V1 kolonlarıyla sorunsuz devam et
+      v2MigrationMissing = true
+      res = await buildQuery(SELECT_V1)
+      if (res.error) {
+        return NextResponse.json({ error: res.error.message }, { status: 400 })
+      }
+    }
+
+    const items = (res.data || []) as unknown as MagazaSatisRow[]
+    const summary = computeZReportSummary(items)
+
+    // Üst bar için bugünün net özetini her zaman doğru hesapla
+    let todaySummary = {
+      count: summary.count,
+      total: summary.netTotal,
+      nakit: summary.nakit,
+      kart_pos: summary.kart_pos,
+      havale: summary.havale,
+      cari: summary.cari,
+    }
+
+    if (range !== 'today' || qText || odemeTipiFilter || durumFilter) {
+      const startToday = new Date()
+      startToday.setHours(0, 0, 0, 0)
+      const todayRes = await db
+        .from('magaza_satislari')
+        .select(v2MigrationMissing ? SELECT_V1 : SELECT_V2)
+        .gte('created_at', startToday.toISOString())
+        .limit(500)
+
+      if (!todayRes.error && todayRes.data) {
+        const tSum = computeZReportSummary(todayRes.data as unknown as MagazaSatisRow[])
+        todaySummary = {
+          count: tSum.count,
+          total: tSum.netTotal,
+          nakit: tSum.nakit,
+          kart_pos: tSum.kart_pos,
+          havale: tSum.havale,
+          cari: tSum.cari,
+        }
       }
     }
 
     return NextResponse.json({
-      items: data || [],
+      items,
+      summary,
       todaySummary,
       migrationRequired: false,
+      v2MigrationMissing,
     })
   } catch (e) {
     console.error('[magaza/satis GET] Hata:', e)
@@ -82,12 +184,23 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json()
     const kalemler = Array.isArray(body?.kalemler) ? body.kalemler : []
-    const iskonto = Math.max(0, Number(body?.iskonto) || 0)
-    const odemeTipi = ['nakit', 'kart_pos', 'havale', 'cari'].includes(body?.odeme_tipi)
-      ? body.odeme_tipi
+    const iskonto = Math.max(0, Math.round(Number(body?.iskonto) || 0))
+    const rawOdemeTipi = String(body?.odeme_tipi || 'nakit')
+    const odemeTipi = ['nakit', 'kart_pos', 'havale', 'cari', 'karma'].includes(rawOdemeTipi)
+      ? rawOdemeTipi
       : 'nakit'
     const musteriAdi = typeof body?.musteri_adi === 'string' ? body.musteri_adi.trim().slice(0, 200) : ''
+    const musteriTelefon =
+      typeof body?.musteri_telefon === 'string' ? body.musteri_telefon.trim().slice(0, 40) : ''
+    const bayiId = typeof body?.bayi_id === 'string' && body.bayi_id.trim() ? body.bayi_id.trim() : null
+    const fiyatProfili = ['liste', 'bayi', 'sescim'].includes(body?.fiyat_profili)
+      ? body.fiyat_profili
+      : 'liste'
     const notlar = typeof body?.notlar === 'string' ? body.notlar.trim().slice(0, 1000) : ''
+    const nakitAlinan =
+      body?.nakit_alinan !== undefined && body?.nakit_alinan !== null && body?.nakit_alinan !== ''
+        ? Math.max(0, Number(body.nakit_alinan) || 0)
+        : null
 
     if (kalemler.length === 0) {
       return NextResponse.json({ error: 'Satış sepeti boş.' }, { status: 400 })
@@ -95,83 +208,177 @@ export async function POST(req: NextRequest) {
 
     const db = createAkdagAdminClient()
 
-    // 1. Ürünleri ve mevcut stokları doğrula
-    const urunIds = kalemler.map((k: any) => k.urun_id).filter(Boolean)
-    const { data: dbUrunler, error: uErr } = await db
-      .from('urunler')
-      .select('id, ad, marka, stok_adedi, stok_durumu')
-      .in('id', urunIds)
+    // 1. Katalog ürünlerini doğrula (özel/serbest kalemler stok doğrulamasından muaftır)
+    const catalogIds = Array.from(
+      new Set(kalemler.filter((k: any) => !k.is_custom && k.urun_id).map((k: any) => String(k.urun_id)))
+    )
 
-    if (uErr) {
-      return NextResponse.json({ error: uErr.message }, { status: 400 })
+    let dbUrunler: any[] = []
+    if (catalogIds.length > 0) {
+      const { data, error: uErr } = await db
+        .from('urunler')
+        .select('id, ad, marka, stok_adedi, stok_durumu')
+        .in('id', catalogIds)
+      if (uErr) {
+        return NextResponse.json({ error: uErr.message }, { status: 400 })
+      }
+      dbUrunler = data || []
     }
 
     const temizKalemler: any[] = []
     let araToplam = 0
+    const qtyByProductId = new Map<string, number>()
 
     for (const k of kalemler) {
-      const dbUrun = dbUrunler?.find((u) => u.id === k.urun_id)
+      const adet = Math.trunc(Number(k.adet))
+      const birimFiyat = Math.max(0, Number(k.birim_fiyat) || 0)
+      const satirIskonto = Math.max(0, Math.round(Number(k.satir_iskonto) || 0))
+
+      if (!Number.isFinite(adet) || adet <= 0) {
+        return NextResponse.json({ error: `Geçersiz adet: ${k.ad || 'Kalem'}` }, { status: 400 })
+      }
+
+      if (k.is_custom || !k.urun_id) {
+        const customAd = String(k.ad || '').trim().slice(0, 240)
+        if (!customAd) {
+          return NextResponse.json({ error: 'Özel kalem adı boş olamaz.' }, { status: 400 })
+        }
+        const satirToplam = Math.max(0, Math.round(birimFiyat * adet) - satirIskonto)
+        araToplam += satirToplam
+        temizKalemler.push({
+          urun_id: null,
+          is_custom: true,
+          ad: customAd,
+          marka: 'Özel / Hizmet',
+          barkod: null,
+          adet,
+          liste_fiyat: birimFiyat,
+          birim_fiyat: birimFiyat,
+          satir_iskonto: satirIskonto,
+          satir_toplam: satirToplam,
+        })
+        continue
+      }
+
+      const dbUrun = dbUrunler.find((u) => u.id === k.urun_id)
       if (!dbUrun) {
         return NextResponse.json({ error: `Ürün bulunamadı: ${k.ad || k.urun_id}` }, { status: 400 })
       }
-      const adet = Math.trunc(Number(k.adet))
-      const birimFiyat = Math.max(0, Number(k.birim_fiyat) || 0)
-      if (!Number.isFinite(adet) || adet <= 0) {
-        return NextResponse.json({ error: `Geçersiz adet: ${dbUrun.ad}` }, { status: 400 })
-      }
-      if (typeof dbUrun.stok_adedi === 'number' && dbUrun.stok_adedi < adet) {
+
+      const nextQty = (qtyByProductId.get(dbUrun.id) || 0) + adet
+      qtyByProductId.set(dbUrun.id, nextQty)
+
+      if (typeof dbUrun.stok_adedi === 'number' && dbUrun.stok_adedi < nextQty) {
         return NextResponse.json(
           { error: `"${dbUrun.ad}" için yeterli stok yok (Mevcut: ${dbUrun.stok_adedi} adet).` },
           { status: 400 }
         )
       }
-      const satirToplam = Math.round(birimFiyat * adet)
+
+      const satirToplam = Math.max(0, Math.round(birimFiyat * adet) - satirIskonto)
       araToplam += satirToplam
       temizKalemler.push({
         urun_id: dbUrun.id,
+        is_custom: false,
         ad: dbUrun.ad,
         marka: dbUrun.marka || null,
         barkod: k.barkod || null,
         adet,
+        liste_fiyat: Number(k.liste_fiyat) || birimFiyat,
         birim_fiyat: birimFiyat,
+        satir_iskonto: satirIskonto,
         satir_toplam: satirToplam,
       })
     }
 
     const toplamTutar = Math.max(0, araToplam - iskonto)
+
+    // 2. Ödeme detaylarını doğrula (Parçalı ödeme desteği)
+    let odemeDetay: OdemeParca[] = []
+    if (odemeTipi === 'karma') {
+      const splitCheck = validateSplitPayments(toplamTutar, body?.odeme_detay || [])
+      if (!splitCheck.valid) {
+        return NextResponse.json({ error: splitCheck.error || 'Parçalı ödeme tutarları uyuşmuyor.' }, { status: 400 })
+      }
+      odemeDetay = splitCheck.cleanParts
+    } else {
+      odemeDetay = [{ tip: odemeTipi as TekilOdemeTipi, tutar: toplamTutar }]
+    }
+
+    const nakitPay = odemeDetay.filter((p) => p.tip === 'nakit').reduce((s, p) => s + p.tutar, 0)
+    const paraUstu =
+      nakitAlinan !== null && nakitPay > 0 && nakitAlinan >= nakitPay
+        ? Math.round(nakitAlinan - nakitPay)
+        : null
+
     const satisNo = generateSatisNo()
 
-    // 2. Satışı kaydet (tablo varsa)
-    const { data: savedSatis, error: insErr } = await db
+    const fullPayload: Record<string, any> = {
+      satis_no: satisNo,
+      kalemler: temizKalemler,
+      ara_toplam: araToplam,
+      iskonto,
+      toplam_tutar: toplamTutar,
+      odeme_tipi: odemeTipi,
+      odeme_detay: odemeDetay,
+      nakit_alinan: nakitAlinan,
+      para_ustu: paraUstu,
+      musteri_adi: musteriAdi || null,
+      musteri_telefon: musteriTelefon || null,
+      bayi_id: bayiId,
+      fiyat_profili: fiyatProfili,
+      notlar: notlar || null,
+      durum: 'tamamlandi',
+      personel_id: admin.userId,
+    }
+
+    let insertRes = await db
       .from('magaza_satislari')
-      .insert({
-        satis_no: satisNo,
-        kalemler: temizKalemler,
-        ara_toplam: araToplam,
-        iskonto,
-        toplam_tutar: toplamTutar,
-        odeme_tipi: odemeTipi,
-        musteri_adi: musteriAdi || null,
-        notlar: notlar || null,
-        durum: 'tamamlandi',
-        personel_id: admin.userId,
-      })
+      .insert(fullPayload)
       .select('id, satis_no, toplam_tutar, created_at')
       .single()
 
-    if (insErr) {
-      if (insErr.message.includes('magaza_satislari')) {
+    // POS v2 migration henüz çalıştırılmadıysa çekirdek kolonlarla güvenli fallback kaydet
+    if (insertRes.error && !insertRes.error.message.includes('magaza_satislari')) {
+      const splitNote =
+        odemeTipi === 'karma'
+          ? `[Parçalı: ${odemeDetay.map((p) => `${p.tip}:${p.tutar}₺`).join(' + ')}]`
+          : ''
+      const telNote = musteriTelefon ? `[Tel: ${musteriTelefon}]` : ''
+      const fallbackNot = [notlar, splitNote, telNote].filter(Boolean).join(' | ') || null
+
+      insertRes = await db
+        .from('magaza_satislari')
+        .insert({
+          satis_no: satisNo,
+          kalemler: temizKalemler,
+          ara_toplam: araToplam,
+          iskonto,
+          toplam_tutar: toplamTutar,
+          odeme_tipi: odemeTipi === 'karma' ? (odemeDetay[0]?.tip || 'nakit') : odemeTipi,
+          musteri_adi: musteriAdi || null,
+          notlar: fallbackNot,
+          durum: 'tamamlandi',
+          personel_id: admin.userId,
+        })
+        .select('id, satis_no, toplam_tutar, created_at')
+        .single()
+    }
+
+    if (insertRes.error || !insertRes.data) {
+      if (insertRes.error?.message.includes('magaza_satislari')) {
         return NextResponse.json(
           { error: 'Veritabanında magaza_satislari tablosu bulunamadı. Lütfen barcode-pos-sync-migration.sql dosyasını çalıştırın.' },
           { status: 500 }
         )
       }
-      return NextResponse.json({ error: insErr.message }, { status: 400 })
+      return NextResponse.json({ error: insertRes.error?.message || 'Satış kaydedilemedi' }, { status: 400 })
     }
 
-    // 3. Her kalem için merkezi atomik stok düşümü + Sescim ortak stok revalidate
+    // 3. Yalnızca katalog ürünleri için merkezi atomik stok düşümü + Sescim ortak stok revalidate
     const syncResults: any[] = []
     for (const k of temizKalemler) {
+      if (k.is_custom || !k.urun_id) continue
       const res = await applyMasterStockChange({
         urunId: k.urun_id,
         delta: -k.adet,
@@ -185,7 +392,21 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      satis: savedSatis,
+      satis: {
+        ...insertRes.data,
+        odeme_tipi: odemeTipi,
+        odeme_detay: odemeDetay,
+        nakit_alinan: nakitAlinan,
+        para_ustu: paraUstu,
+        kalemler: temizKalemler,
+        ara_toplam: araToplam,
+        iskonto,
+        musteri_adi: musteriAdi || null,
+        musteri_telefon: musteriTelefon || null,
+        fiyat_profili: fiyatProfili,
+        notlar: notlar || null,
+        durum: 'tamamlandi',
+      },
       syncResults,
     })
   } catch (e) {
@@ -201,19 +422,155 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Yetkisiz erişim' }, { status: 401 })
     }
 
-    const { id, durum } = await req.json()
-    if (!id || durum !== 'iptal') {
-      return NextResponse.json({ error: 'Geçersiz iptal isteği' }, { status: 400 })
+    const body = await req.json()
+    const { id, durum, action, kalemler: refundItems, neden } = body || {}
+    if (!id) {
+      return NextResponse.json({ error: 'Satış ID zorunludur.' }, { status: 400 })
     }
 
     const db = createAkdagAdminClient()
 
-    // Atomik iptal kilidi (iki kez iade edilmesini önler)
+    // ── A. KISMİ ÜRÜN İADESİ ──
+    if (action === 'kismi_iade') {
+      const requested = Array.isArray(refundItems) ? refundItems : []
+      if (requested.length === 0) {
+        return NextResponse.json({ error: 'İade edilecek en az 1 ürün seçiniz.' }, { status: 400 })
+      }
+
+      const saleRes = await db
+        .from('magaza_satislari')
+        .select(SELECT_V2)
+        .eq('id', id)
+        .maybeSingle()
+
+      if (saleRes.error) {
+        return NextResponse.json(
+          { error: 'Kısmi iade için lütfen magaza-pos-v2-migration.sql dosyasını Supabase SQL Editor\'de çalıştırın.' },
+          { status: 400 }
+        )
+      }
+
+      const sale = saleRes.data as unknown as MagazaSatisRow | null
+      if (!sale || sale.durum === 'iptal') {
+        return NextResponse.json({ error: 'Satış bulunamadı veya zaten tamamen iptal edilmiş.' }, { status: 404 })
+      }
+
+      const nowIso = new Date().toISOString()
+      const existingRefunds: IadeKalemKaydi[] = Array.isArray(sale.iade_kalemler) ? [...sale.iade_kalemler] : []
+      const newRefunds: IadeKalemKaydi[] = []
+      let addedRefundTotal = 0
+
+      for (const reqItem of requested) {
+        const reqQty = Math.trunc(Number(reqItem.adet))
+        if (!Number.isFinite(reqQty) || reqQty <= 0) continue
+
+        const orig = (sale.kalemler || []).find(
+          (k) => (reqItem.urun_id && k.urun_id === reqItem.urun_id) || (!reqItem.urun_id && k.ad === reqItem.ad)
+        )
+        if (!orig) {
+          return NextResponse.json({ error: `Satışta eşleşmeyen kalem: ${reqItem.ad}` }, { status: 400 })
+        }
+
+        const remaining = getRemainingRefundableQty(sale, orig)
+        if (reqQty > remaining) {
+          return NextResponse.json(
+            { error: `"${orig.ad}" için en fazla ${remaining} adet iade alınabilir.` },
+            { status: 400 }
+          )
+        }
+
+        const netUnit =
+          orig.adet > 0 ? Math.round((Number(orig.satir_toplam) / Number(orig.adet)) * 100) / 100 : Number(orig.birim_fiyat || 0)
+        const refundAmount = Math.round(netUnit * reqQty)
+        addedRefundTotal += refundAmount
+
+        newRefunds.push({
+          urun_id: orig.urun_id,
+          is_custom: orig.is_custom,
+          ad: orig.ad,
+          adet: reqQty,
+          birim_fiyat: netUnit,
+          tutar: refundAmount,
+          tarih: nowIso,
+          neden: typeof neden === 'string' && neden.trim() ? neden.trim().slice(0, 200) : null,
+        })
+      }
+
+      if (newRefunds.length === 0) {
+        return NextResponse.json({ error: 'Geçerli iade adedi girilmedi.' }, { status: 400 })
+      }
+
+      const mergedRefunds = [...existingRefunds, ...newRefunds]
+      const updatedRefundTotal = Math.min(
+        Number(sale.toplam_tutar || 0),
+        Math.round(Number(sale.iade_toplam || 0) + addedRefundTotal)
+      )
+
+      // Tüm kalemler iade edildiyse durumu 'iptal' yap
+      const simulatedSale: MagazaSatisRow = { ...sale, iade_kalemler: mergedRefunds }
+      const allRefunded = (sale.kalemler || []).every((k) => getRemainingRefundableQty(simulatedSale, k) === 0)
+      const nextStatus = allRefunded ? 'iptal' : 'kismi_iade'
+
+      const { error: updErr } = await db
+        .from('magaza_satislari')
+        .update({
+          durum: nextStatus,
+          iade_kalemler: mergedRefunds,
+          iade_toplam: updatedRefundTotal,
+          updated_at: nowIso,
+        })
+        .eq('id', id)
+        .neq('durum', 'iptal')
+
+      if (updErr) {
+        return NextResponse.json({ error: updErr.message }, { status: 400 })
+      }
+
+      // Katalog ürünlerini stoğa geri ekle
+      for (const r of newRefunds) {
+        if (!r.urun_id || r.is_custom) continue
+        await applyMasterStockChange({
+          urunId: r.urun_id,
+          delta: Math.abs(r.adet),
+          kaynak: 'iade_iptal',
+          referansNo: sale.satis_no,
+          aciklama: `Mağaza Kısmi İade (${sale.satis_no}${r.neden ? ` — ${r.neden}` : ''})`,
+          userId: admin.userId,
+        })
+      }
+
+      return NextResponse.json({
+        success: true,
+        durum: nextStatus,
+        iade_toplam: updatedRefundTotal,
+        iade_kalemler: mergedRefunds,
+      })
+    }
+
+    // ── B. TAM SATIŞ İPTALİ ──
+    if (durum !== 'iptal') {
+      return NextResponse.json({ error: 'Geçersiz iptal isteği' }, { status: 400 })
+    }
+
+    // Önce varsa önceki kısmi iadeleri oku (aynı stoğu iki kez geri eklememek için!)
+    let prevRefunds: IadeKalemKaydi[] = []
+    try {
+      const { data: prevRow } = await db
+        .from('magaza_satislari')
+        .select('iade_kalemler')
+        .eq('id', id)
+        .maybeSingle()
+      if (Array.isArray(prevRow?.iade_kalemler)) {
+        prevRefunds = prevRow.iade_kalemler
+      }
+    } catch {}
+
+    // Atomik iptal kilidi
     const { data: locked, error: lockErr } = await db
       .from('magaza_satislari')
       .update({ durum: 'iptal', updated_at: new Date().toISOString() })
       .eq('id', id)
-      .eq('durum', 'tamamlandi')
+      .in('durum', ['tamamlandi', 'kismi_iade'])
       .select('id, satis_no, kalemler')
       .maybeSingle()
 
@@ -221,11 +578,23 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Satış bulunamadı veya zaten iptal edilmiş.' }, { status: 404 })
     }
 
+    const refundedQtyMap = new Map<string, number>()
+    for (const r of prevRefunds) {
+      if (r.urun_id) {
+        refundedQtyMap.set(r.urun_id, (refundedQtyMap.get(r.urun_id) || 0) + Number(r.adet || 0))
+      }
+    }
+
     for (const k of (locked.kalemler as any[]) || []) {
-      if (!k.urun_id || !k.adet) continue
+      if (!k.urun_id || k.is_custom || !k.adet) continue
+      const alreadyRestored = refundedQtyMap.get(k.urun_id) || 0
+      const toRestore = Math.max(0, Number(k.adet) - alreadyRestored)
+      if (toRestore <= 0) continue
+      refundedQtyMap.set(k.urun_id, alreadyRestored + toRestore)
+
       await applyMasterStockChange({
         urunId: k.urun_id,
-        delta: Math.abs(Number(k.adet)),
+        delta: toRestore,
         kaynak: 'iade_iptal',
         referansNo: locked.satis_no,
         aciklama: `Mağaza Elden Satış İptali / İade (${locked.satis_no})`,
