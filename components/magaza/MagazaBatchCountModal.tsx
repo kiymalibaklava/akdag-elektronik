@@ -27,16 +27,48 @@ export default function MagazaBatchCountModal({
 }: Props) {
   const [rows, setRows] = useState<ScannedRow[]>([])
   const [inputCode, setInputCode] = useState('')
+  const [multiMatches, setMultiMatches] = useState<MagazaProduct[]>([])
   const [note, setNote] = useState('')
   const [searching, setSearching] = useState(false)
   const [saving, setSaving] = useState(false)
   const [showCamera, setShowCamera] = useState(false)
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const draftKey = `akdag-magaza-batch-draft-${mode}-v1`
 
   useEffect(() => {
     inputRef.current?.focus()
-  }, [])
+    try {
+      const raw = localStorage.getItem(draftKey)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed?.rows) && parsed.rows.length > 0) setRows(parsed.rows)
+        if (typeof parsed?.note === 'string') setNote(parsed.note)
+      }
+    } catch {}
+  }, [draftKey])
+
+  useEffect(() => {
+    try {
+      if (rows.length === 0 && !note.trim()) localStorage.removeItem(draftKey)
+      else localStorage.setItem(draftKey, JSON.stringify({ rows, note }))
+    } catch {}
+  }, [rows, note, draftKey])
+
+  const requestClose = useCallback(() => {
+    if (rows.length > 0 && !window.confirm(`${rows.length} ürün taslak olarak kaydedildi. Pencereyi kapatmak istiyor musunuz?`)) {
+      return
+    }
+    onClose()
+  }, [rows.length, onClose])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showCamera) requestClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [showCamera, requestClose])
 
   const handleScanCode = useCallback(
     async (raw: string) => {
@@ -45,23 +77,30 @@ export default function MagazaBatchCountModal({
       setSearching(true)
       setStatusMsg(null)
       try {
-        const res = await authFetch(`/api/admin/magaza/ara?q=${encodeURIComponent(code)}&limit=5`)
+        const res = await authFetch(`/api/admin/magaza/ara?q=${encodeURIComponent(code)}&limit=10`)
         const data = await res.json()
         const items: MagazaProduct[] = data.items || []
         const exact = items.find((i) => i.barkod?.toLowerCase() === code.toLowerCase()) || (items.length === 1 ? items[0] : null)
 
         if (!exact) {
-          if (soundEnabled) playPosBeep('error')
-          setStatusMsg({
-            type: 'err',
-            text:
-              items.length > 1
-                ? `"${code}" için ${items.length} ürün bulundu. Daha spesifik barkod/kod okutun.`
-                : `"${code}" eşleşen ürün bulunamadı.`,
-          })
+          if (items.length > 1) {
+            setMultiMatches(items)
+            setStatusMsg({
+              type: 'ok',
+              text: `"${code}" için ${items.length} ürün bulundu. Eklemek istediğinize tıklayın:`,
+            })
+          } else {
+            setMultiMatches([])
+            if (soundEnabled) playPosBeep('error')
+            setStatusMsg({
+              type: 'err',
+              text: `"${code}" eşleşen ürün bulunamadı.`,
+            })
+          }
           return
         }
 
+        setMultiMatches([])
         if (soundEnabled) playPosBeep('scan')
         setRows((prev) => {
           const existing = prev.find((r) => r.product.id === exact.id)
@@ -104,6 +143,9 @@ export default function MagazaBatchCountModal({
         setStatusMsg({ type: 'err', text: data.error || 'Toplu stok güncellenemedi.' })
         return
       }
+      try {
+        localStorage.removeItem(draftKey)
+      } catch {}
       if (soundEnabled) playPosBeep('ok')
       onCompleted(
         mode === 'sayim'
@@ -121,7 +163,7 @@ export default function MagazaBatchCountModal({
   const totalUnits = rows.reduce((s, r) => s + r.count, 0)
 
   return (
-    <div className="fixed inset-0 z-[105] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="magaza-root fixed inset-0 z-[105] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="bg-[#141414] border border-white/15 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
           <div>
@@ -135,7 +177,7 @@ export default function MagazaBatchCountModal({
                 : 'Gelen kutuların barkodlarını art arda okutun; tümünü tek seferde stoğa ekleyin.'}
             </p>
           </div>
-          <button type="button" onClick={onClose} className="p-2 text-white/50 hover:text-white">
+          <button type="button" onClick={requestClose} className="p-2 text-white/50 hover:text-white">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -185,6 +227,34 @@ export default function MagazaBatchCountModal({
               }`}
             >
               {statusMsg.text}
+            </div>
+          )}
+
+          {multiMatches.length > 0 && (
+            <div className="bg-[#181818] border border-sky-500/35 rounded-xl p-2 space-y-1 max-h-44 overflow-y-auto">
+              {multiMatches.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    if (soundEnabled) playPosBeep('scan')
+                    setRows((prev) => {
+                      const ex = prev.find((r) => r.product.id === m.id)
+                      if (ex) return prev.map((r) => (r.product.id === m.id ? { ...r, count: r.count + 1 } : r))
+                      return [{ product: m, count: 1 }, ...prev]
+                    })
+                    setStatusMsg({ type: 'ok', text: `+1 eklendi: ${m.ad}` })
+                    setMultiMatches([])
+                    setInputCode('')
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-white/10 flex items-center justify-between text-xs"
+                >
+                  <span className="font-semibold text-white truncate">{m.ad}</span>
+                  <span className="text-[10px] font-mono text-emerald-500 shrink-0 ml-2">
+                    Stok: {m.stok_adedi ?? 0} • +1
+                  </span>
+                </button>
+              ))}
             </div>
           )}
 
@@ -319,7 +389,7 @@ export default function MagazaBatchCountModal({
         <div className="p-4 border-t border-white/10 bg-[#0F0F0F] flex gap-2.5">
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="px-5 py-3 rounded-lg bg-[#181818] border border-white/15 text-white/75 text-xs font-display font-bold uppercase"
           >
             Vazgeç

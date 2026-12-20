@@ -51,7 +51,7 @@ export async function GET(req: NextRequest) {
     const adminClient = createAdminClient()
     const { data, error } = await adminClient
       .from('teklifler')
-      .select('id, teklif_no, musteri_adi, tarih, genel_toplam, kur_usd, kur_eur, ozel_not, urunler, created_at')
+      .select('id, teklif_no, musteri_adi, tarih, ara_toplam, kdv, genel_toplam, kur_usd, kur_eur, ozel_not, urunler, durum, created_at')
       .is('bayi_id', null)
       .order('created_at', { ascending: false })
       .limit(100)
@@ -60,7 +60,23 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 400 })
     }
 
-    return NextResponse.json(data || [])
+    // Cari aktarım bilgilerini (tablo mevcutsa) sessizce ekle
+    const aktMap = new Map<string, Record<string, unknown>>()
+    try {
+      const { data: aktRows, error: aktErr } = await adminClient
+        .from('cari_teklif_aktarimlari')
+        .select('teklif_id, sirket_kodu, cari_kodu, cari_unvan, toplam_tutar, stok_dusuldu, created_at')
+      if (!aktErr && aktRows) {
+        for (const a of aktRows) aktMap.set(a.teklif_id, a)
+      }
+    } catch {}
+
+    const enriched = (data || []).map((t) => ({
+      ...t,
+      cari_aktarim: aktMap.get(t.id) || null,
+    }))
+
+    return NextResponse.json(enriched)
   } catch (e: any) {
     console.error('Admin Proposals GET error:', e)
     return NextResponse.json({ error: 'Sunucu hatası' }, { status: 500 })

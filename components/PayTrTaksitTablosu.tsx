@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { CreditCard, X, ShieldCheck, Loader2 } from 'lucide-react'
-import { dovizToTL, type KurData } from '@/lib/kur'
+import { DEFAULT_KUR, dovizToTL, normalizeParaBirimi, type KurData } from '@/lib/kur'
 import { getKurClient } from '@/lib/kur-client'
 import { createClient } from '@/lib/supabase'
 import { getBayiStatus } from '@/lib/bayi-client'
@@ -35,7 +35,7 @@ export default function PayTrTaksitTablosu({
   const [isOpen, setIsOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [isBayiAuth, setIsBayiAuth] = useState(isBayi)
-  const [kur, setKur] = useState<KurData>({ USD: 32.5, EUR: 35.2, guncelleme: null })
+  const [kur, setKur] = useState<KurData>(DEFAULT_KUR)
   const [liveBayiFiyati, setLiveBayiFiyati] = useState<number | null | undefined>(bayiFiyati)
   const [liveBayiPb, setLiveBayiPb] = useState<string | undefined>(bayiParaBirimi)
 
@@ -75,9 +75,9 @@ export default function PayTrTaksitTablosu({
     if (tutarTL && tutarTL > 0) return Math.ceil(tutarTL)
     if (!fiyat) return 0
 
-    const pb = paraBirimi || 'TRY'
+    const pb = normalizeParaBirimi(paraBirimi, 'TRY')
     const effectiveBayiFiyati = liveBayiFiyati ?? bayiFiyati
-    const effectiveBayiPb = liveBayiPb || bayiParaBirimi || pb
+    const effectiveBayiPb = normalizeParaBirimi(liveBayiPb || bayiParaBirimi, pb)
 
     if (effectiveBayiFiyati) {
       return Math.ceil(dovizToTL(effectiveBayiFiyati, effectiveBayiPb, kur))

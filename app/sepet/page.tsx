@@ -13,7 +13,7 @@ import {
   pullCartFromSupabase,
   type CartItem,
 } from '@/lib/cart'
-import { dovizToTL, type KurData } from '@/lib/kur'
+import { DEFAULT_KUR, dovizToTL, normalizeParaBirimi, type KurData } from '@/lib/kur'
 import { getKurClient } from '@/lib/kur-client'
 import { 
   ArrowLeft, Trash2, Minus, Plus, CreditCard, Building2, Loader2, MapPin, Truck, Store, 
@@ -49,7 +49,7 @@ export default function SepetPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [payToken, setPayToken] = useState<string | null>(null)
-  const [kur, setKur] = useState<KurData>({ USD: 32.5, EUR: 35.2, guncelleme: null })
+  const [kur, setKur] = useState<KurData>(DEFAULT_KUR)
   const [payTrWarning, setPayTrWarning] = useState(false)
   
   const supabase = useRef(createClient()).current
@@ -145,7 +145,8 @@ export default function SepetPage() {
   const isBayi = !!(bayi?.onaylandi)
 
   const livePrice = (i: CartItem): number => {
-    const pb = isBayi && i.bayi_fiyat_doviz ? (i.bayi_para_birimi || i.para_birimi || 'TRY') : (i.para_birimi || 'TRY')
+    const itemPb = normalizeParaBirimi(i.para_birimi, 'TRY')
+    const pb = isBayi && i.bayi_fiyat_doviz ? normalizeParaBirimi(i.bayi_para_birimi, itemPb) : itemPb
     const doviz = isBayi && i.bayi_fiyat_doviz ? i.bayi_fiyat_doviz : (i.fiyat_doviz || null)
     if (doviz && pb !== 'TRY') return dovizToTL(doviz, pb, kur)
     return Math.ceil(isBayi && i.bayi_fiyati ? i.bayi_fiyati : i.fiyat)

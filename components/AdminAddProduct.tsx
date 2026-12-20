@@ -18,7 +18,7 @@ import {
   Loader2,
   CheckCircle2,
 } from 'lucide-react'
-import { PARA_BIRIMLERI } from '@/lib/kur'
+import { PARA_BIRIMLERI, normalizeParaBirimi } from '@/lib/kur'
 import imageCompression from 'browser-image-compression'
 import { formatFileSize } from './ImageCompressor'
 import { NEW_KATEGORI_HIYERARSI, type CategoryNode } from '@/lib/categories'
@@ -219,8 +219,8 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
       stok_durumu: stokDurumu,
       stok_adedi: stokAdetNum,
       kritik_stok: kritikStokNum,
-      para_birimi: paraBirimi,
-      bayi_para_birimi: bayiParaBirimi,
+      para_birimi: normalizeParaBirimi(paraBirimi, 'USD'),
+      bayi_para_birimi: normalizeParaBirimi(bayiParaBirimi, normalizeParaBirimi(paraBirimi, 'USD')),
       marka: marka.trim() || null,
       model_kodu: modelKodu.trim() || null,
       kullanim_alani: kullanimAlani.trim() || null,
@@ -553,7 +553,13 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
             <div className="flex">
               <select 
                 value={paraBirimi} 
-                onChange={e => setParaBirimi(e.target.value)} 
+                onChange={e => {
+                  const nextPb = e.target.value
+                  if (bayiParaBirimi === paraBirimi) {
+                    setBayiParaBirimi(nextPb)
+                  }
+                  setParaBirimi(nextPb)
+                }} 
                 className="input-dark rounded-l-xl rounded-r-none border-r-0 w-28 flex-shrink-0 cursor-pointer text-xs"
               >
                 {PARA_BIRIMLERI.map(p => <option key={p.value} value={p.value}>{p.symbol} {p.value}</option>)}
@@ -598,6 +604,24 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
             </div>
           </div>
         </div>
+
+        {bayi_fiyati && paraBirimi !== bayiParaBirimi && (
+          <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-400">
+            <AlertCircle size={14} className="flex-shrink-0" />
+            <span>
+              Uyarı: Satış para birimi (<strong>{paraBirimi}</strong>) ile bayi para birimi (<strong>{bayiParaBirimi}</strong>) farklı.
+            </span>
+          </div>
+        )}
+        {bayi_fiyati &&
+          fiyat &&
+          paraBirimi === bayiParaBirimi &&
+          parseFloat(bayi_fiyati) > parseFloat(fiyat) && (
+            <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-400">
+              <AlertCircle size={14} className="flex-shrink-0" />
+              <span>Uyarı: Bayi fiyatı ({bayi_fiyati} {bayiParaBirimi}) normal fiyattan ({fiyat} {paraBirimi}) yüksek!</span>
+            </div>
+          )}
 
         {/* Stok Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">

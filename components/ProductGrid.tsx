@@ -4,7 +4,7 @@ import { useEffect, useState, memo } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import { ArrowRight, Heart, MessageCircle, Package, Search, ShoppingCart, Check, Tag } from 'lucide-react'
-import { dovizToTL, formatFiyat, type KurData } from '@/lib/kur'
+import { DEFAULT_KUR, dovizToTL, formatFiyat, normalizeParaBirimi, type KurData } from '@/lib/kur'
 import { addToCart } from '@/lib/cart'
 import {
   isFavorite,
@@ -44,7 +44,7 @@ interface Props {
 import { getKurClient } from '@/lib/kur-client'
 
 function useKur() {
-  const [kur, setKur] = useState<KurData>({ USD: 32.5, EUR: 35.2, guncelleme: null })
+  const [kur, setKur] = useState<KurData>(DEFAULT_KUR)
   useEffect(() => {
     getKurClient().then(setKur)
   }, [])
@@ -55,7 +55,7 @@ export default function ProductGrid({ products, suggested, searchQuery, isBayi =
   const kur = useKur()
   const [authChecked, setAuthChecked] = useState(false)
   const [isBayiAuth, setIsBayiAuth] = useState(false)
-  const [dealerPrices, setDealerPrices] = useState<Record<string, { bayi_fiyati: number; bayi_para_birimi: string }>>({})
+  const [dealerPrices, setDealerPrices] = useState<Record<string, { bayi_fiyati: number; bayi_para_birimi?: string }>>({})
 
   useEffect(() => {
     const supabase = createClient()
@@ -74,12 +74,12 @@ export default function ProductGrid({ products, suggested, searchQuery, isBayi =
               .in('id', pIds)
 
             if (dpList) {
-              const map: Record<string, { bayi_fiyati: number; bayi_para_birimi: string }> = {}
+              const map: Record<string, { bayi_fiyati: number; bayi_para_birimi?: string }> = {}
               for (const item of dpList) {
                 if (item.bayi_fiyati) {
                   map[item.id] = {
                     bayi_fiyati: item.bayi_fiyati,
-                    bayi_para_birimi: item.bayi_para_birimi || 'TRY'
+                    bayi_para_birimi: item.bayi_para_birimi || undefined
                   }
                 }
               }
@@ -170,10 +170,10 @@ export const ProductCard = memo(function ProductCard({
   showPrice?: boolean;
   dealerPrice?: { bayi_fiyati: number; bayi_para_birimi?: string };
 }) {
-  const kurData = kur || { USD: 32.5, EUR: 35.2, guncelleme: null }
-  const pb = product.para_birimi || 'TRY'
+  const kurData = kur || DEFAULT_KUR
+  const pb = normalizeParaBirimi(product.para_birimi, 'TRY')
   const effectiveBayiFiyati = dealerPrice?.bayi_fiyati ?? product.bayi_fiyati
-  const effectiveBayiPb = dealerPrice?.bayi_para_birimi ?? product.bayi_para_birimi ?? pb
+  const effectiveBayiPb = normalizeParaBirimi(dealerPrice?.bayi_para_birimi ?? product.bayi_para_birimi, pb)
 
   const hasBayiFiyat = isBayi && effectiveBayiFiyati && product.fiyat &&
     dovizToTL(effectiveBayiFiyati, effectiveBayiPb, kurData) < dovizToTL(product.fiyat, pb, kurData)

@@ -5,7 +5,8 @@ import { sendEmail } from '@/lib/send-email'
 import { siparisOlusturSchema } from '@/lib/api-schemas'
 import { rateLimit } from '@/lib/rate-limit'
 import { getClientIp } from '@/lib/request-ip'
-import { dovizToTL } from '@/lib/kur'
+import { dovizToTL, normalizeParaBirimi } from '@/lib/kur'
+import { getLiveKurServer } from '@/lib/kur-server'
 
 const supabaseAdmin = () =>
   createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
@@ -67,19 +68,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Sitemiz yalnızca onaylı bayilere satış yapmaktadır.' }, { status: 403 })
     }
 
-    // 2. Döviz kurlarını al
-    let dolarKuru = 48.40
-    let euroKuru = 56.20
-    try {
-      const kurRes = await fetch(`${req.nextUrl.origin}/api/kur`)
-      if (kurRes.ok) {
-        const kurData = await kurRes.json()
-        dolarKuru = kurData.USD || 48.40
-        euroKuru = kurData.EUR || 56.20
-      }
-    } catch {}
-
-    const kurObj = { USD: dolarKuru, EUR: euroKuru, guncelleme: null }
+    // 2. Döviz kurlarını al (merkezi sunucu kur servisi)
+    const kurObj = await getLiveKurServer()
+    const dolarKuru = kurObj.USD
+    const euroKuru = kurObj.EUR
 
     // 3. Fiyat Manipülasyonu & Stok Koruması: Ürün fiyatlarını (bayiye özel) ve stokları veritabanından doğrula
     const urunIds = urunler.map((u) => u.urun_id).filter(Boolean) as string[]
@@ -116,8 +108,13 @@ export async function POST(req: NextRequest) {
       }
 
       const ozelFiyat = dbOzelFiyatlar?.find((f) => f.urun_id === item.urun_id)
+      const listPb = normalizeParaBirimi(dbUrun.para_birimi, 'TRY')
       const rawBayiFiyat = ozelFiyat?.bayi_fiyati ?? dbUrun.bayi_fiyati ?? dbUrun.fiyat ?? 0
-      const rawParaBirimi = ozelFiyat?.para_birimi ?? dbUrun.bayi_para_birimi ?? dbUrun.para_birimi ?? 'TRY'
+      const rawParaBirimi = ozelFiyat?.bayi_fiyati !== undefined && ozelFiyat?.bayi_fiyati !== null
+        ? normalizeParaBirimi(ozelFiyat.para_birimi, normalizeParaBirimi(dbUrun.bayi_para_birimi, listPb))
+        : dbUrun.bayi_fiyati !== null && dbUrun.bayi_fiyati !== undefined
+          ? normalizeParaBirimi(dbUrun.bayi_para_birimi, listPb)
+          : listPb
 
       const birimFiyatTL = dovizToTL(Number(rawBayiFiyat), rawParaBirimi, kurObj)
       verifiedTotal += birimFiyatTL * item.adet

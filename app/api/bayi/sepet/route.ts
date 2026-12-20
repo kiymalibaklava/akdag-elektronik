@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { dovizToTL, normalizeParaBirimi } from '@/lib/kur'
+import { getLiveKurServer } from '@/lib/kur-server'
 
 const supabaseAdmin = () =>
   createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
@@ -46,21 +48,27 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Sepet getirilemedi' }, { status: 500 })
     }
 
+    const kur = await getLiveKurServer()
+
     const items = (sepetRows || [])
       .filter((row: any) => row.urunler && row.urunler.id)
       .map((row: any) => {
         const u = row.urunler
+        const pb = normalizeParaBirimi(u.para_birimi, 'TRY')
+        const bayiPb = normalizeParaBirimi(u.bayi_para_birimi, pb)
+        const rawFiyat = Number(u.fiyat) || 0
+        const rawBayiFiyat = u.bayi_fiyati !== null && u.bayi_fiyati !== undefined ? Number(u.bayi_fiyati) : null
         return {
           id: row.urun_id,
           ad: u.ad,
           kategori: u.kategori,
           fotograf: u.fotograflar?.[0] || '',
-          fiyat: Number(u.fiyat) || 0,
-          fiyat_doviz: Number(u.fiyat) || 0,
-          para_birimi: u.para_birimi || 'TRY',
-          bayi_fiyati: u.bayi_fiyati !== null ? Number(u.bayi_fiyati) : null,
-          bayi_fiyat_doviz: u.bayi_fiyati !== null ? Number(u.bayi_fiyati) : null,
-          bayi_para_birimi: u.bayi_para_birimi || u.para_birimi || 'TRY',
+          fiyat: rawFiyat > 0 ? dovizToTL(rawFiyat, pb, kur) : 0,
+          fiyat_doviz: rawFiyat,
+          para_birimi: pb,
+          bayi_fiyati: rawBayiFiyat && rawBayiFiyat > 0 ? dovizToTL(rawBayiFiyat, bayiPb, kur) : null,
+          bayi_fiyat_doviz: rawBayiFiyat && rawBayiFiyat > 0 ? rawBayiFiyat : null,
+          bayi_para_birimi: bayiPb,
           adet: Math.max(1, Number(row.adet) || 1),
         }
       })

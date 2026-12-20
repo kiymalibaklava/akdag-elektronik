@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import {
+  AlertTriangle,
   Barcode,
   CreditCard,
   ExternalLink,
@@ -25,6 +26,7 @@ import {
 interface Props {
   product: MagazaProduct
   musteriModu: boolean
+  sescimEnabled?: boolean
   stockBusy: boolean
   authFetch: (url: string, init?: RequestInit) => Promise<Response>
   onClose: () => void
@@ -37,6 +39,7 @@ interface Props {
 export default function MagazaProductDetailDrawer({
   product,
   musteriModu,
+  sescimEnabled = false,
   stockBusy,
   authFetch,
   onClose,
@@ -165,7 +168,7 @@ export default function MagazaProductDetailDrawer({
                 RAF: {product.raf_kodu}
               </span>
             )}
-            {!musteriModu && (
+            {!musteriModu && sescimEnabled && (
               <span
                 className={`px-2.5 py-1 rounded-lg border font-semibold ${
                   sescimMode === 'ozel'
@@ -205,6 +208,11 @@ export default function MagazaProductDetailDrawer({
                       <div className="font-mono font-black text-base text-amber-500">
                         {formatTl(product.bayi_fiyat_tl)}
                       </div>
+                      {product.bayi_fiyati && product.bayi_para_birimi && product.bayi_para_birimi !== 'TRY' ? (
+                        <div className="text-[10px] font-mono text-amber-400/75 mt-0.5">
+                          {product.bayi_fiyati} {product.bayi_para_birimi}
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                   {product.bayi_ozel_fiyat_tl && product.bayi_ozel_fiyat_tl > 0 ? (
@@ -215,7 +223,7 @@ export default function MagazaProductDetailDrawer({
                       </div>
                     </div>
                   ) : null}
-                  {product.sescim?.sescim_fiyat_tl && product.sescim.sescim_fiyat_tl > 0 ? (
+                  {sescimEnabled && product.sescim?.sescim_fiyat_tl && product.sescim.sescim_fiyat_tl > 0 ? (
                     <div className="bg-[#141414] border border-emerald-500/30 rounded-lg px-3 py-2">
                       <div className="text-[10px] uppercase font-bold text-emerald-500">Sescim.com</div>
                       <div className="font-mono font-black text-base text-emerald-500">
@@ -226,6 +234,13 @@ export default function MagazaProductDetailDrawer({
                 </div>
               )}
             </div>
+
+            {!musteriModu && product.price_warning && (
+              <div className="flex items-center gap-2 rounded-lg bg-amber-500/15 border border-amber-500/35 px-3 py-2 text-xs text-amber-400 font-medium">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{product.price_warning} — Admin panelinden ürün fiyat/para birimini kontrol edin.</span>
+              </div>
+            )}
 
             {/* Anlık Taksit Tablosu */}
             {installments.length > 0 && (

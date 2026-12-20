@@ -8,6 +8,7 @@ import {
   createAkdagAdminClient,
   verifyAdminFromRequest,
 } from '@/lib/stock-sync'
+import { nextNegativeBlkodu, recalculateCariSummary } from '@/lib/cari-db'
 import {
   computeZReportSummary,
   getRemainingRefundableQty,
@@ -193,6 +194,11 @@ export async function POST(req: NextRequest) {
     const musteriTelefon =
       typeof body?.musteri_telefon === 'string' ? body.musteri_telefon.trim().slice(0, 40) : ''
     const bayiId = typeof body?.bayi_id === 'string' && body.bayi_id.trim() ? body.bayi_id.trim() : null
+    const cariKodu = typeof body?.cari_kodu === 'string' ? body.cari_kodu.trim() : ''
+    const cariSirketKodu =
+      typeof body?.cari_sirket_kodu === 'string' && body.cari_sirket_kodu.trim()
+        ? body.cari_sirket_kodu.trim()
+        : '22'
     const fiyatProfili = ['liste', 'bayi', 'sescim'].includes(body?.fiyat_profili)
       ? body.fiyat_profili
       : 'liste'
@@ -390,6 +396,159 @@ export async function POST(req: NextRequest) {
       syncResults.push({ urun_id: k.urun_id, ...res })
     }
 
+    // 4. Opsiyonel Akdağ Cari (/admin/cari) Veresiye Entegrasyonu
+    const cariPart = odemeDetay
+      .filter((p) => p.tip === 'cari')
+      .reduce((s, p) => s + (Number(p.tutar) || 0), 0)
+    let cariSync: {
+      synced: boolean
+      cari_kodu?: string
+      cari_unvan?: string
+      yeni_bakiye?: number
+      error?: string
+    } | null = null
+
+    if (cariKodu && cariPart > 0.01) {
+      try {
+        const { data: cariRow } = await db
+          .from('cari_hesaplar')
+          .select('cari_kodu, unvan, aktif_yil')
+          .eq('sirket_kodu', cariSirketKodu)
+          .eq('cari_kodu', cariKodu)
+          .maybeSingle()
+
+        if (cariRow) {
+          const nowIso = new Date().toISOString()
+          const yil = Number(cariRow.aktif_yil || new Date().getUTCFullYear() || 2026)
+          const [negFatBlkodu, negHrBlkodu, baseKalBlkodu] = await Promise.all([
+            nextNegativeBlkodu(db, 'cari_faturalar', cariSirketKodu, yil),
+            nextNegativeBlkodu(db, 'cari_ekstre_hareketleri', cariSirketKodu, yil),
+            nextNegativeBlkodu(db, 'cari_fatura_kalemleri', cariSirketKodu, yil),
+          ])
+
+          await db.from('cari_faturalar').insert({
+            sirket_kodu: cariSirketKodu,
+            yil,
+            kaynak_blkodu: negFatBlkodu,
+            cari_kodu: cariRow.cari_kodu,
+            fatura_no: satisNo,
+            tarih: nowIso,
+            vade_tarihi: nowIso,
+            fatura_durumu_kodu: 1,
+            fatura_turu: 'Mağaza Satışı',
+            ara_toplam: araToplam,
+            iskonto_toplam: iskonto,
+            kdv_toplam: 0,
+            genel_toplam: toplamTutar,
+            doviz_toplam: 0,
+            doviz_birimi: 'TRY',
+            aciklama: notlar || `Mağaza POS Satışı (${odemeTipi})`,
+            kaynak: 'web_magaza',
+          })
+
+          if (temizKalemler.length > 0) {
+            await db.from('cari_fatura_kalemleri').insert(
+              temizKalemler.map((k, idx) => ({
+                sirket_kodu: cariSirketKodu,
+                yil,
+                kaynak_blkodu: baseKalBlkodu - idx,
+                fatura_blkodu: negFatBlkodu,
+                cari_kodu: cariRow.cari_kodu,
+                fatura_no: satisNo,
+                fatura_turu: 'Mağaza Satışı',
+                tarih: nowIso,
+                stok_kodu: k.barkod || null,
+                urun_adi: k.ad,
+                miktar: k.adet,
+                birim: 'ADET',
+                birim_fiyat_tl: k.birim_fiyat,
+                toplam_tl: k.satir_toplam,
+                kdvli_toplam_tl: k.satir_toplam,
+                birim_fiyat_doviz: 0,
+                toplam_doviz: 0,
+                doviz_birimi: 'TRY',
+                kdv_orani: 0,
+                iskonto_orani: 0,
+                kaynak: 'web_magaza',
+                urun_id: k.is_custom ? null : k.urun_id,
+              }))
+            )
+          }
+
+          await db.from('cari_ekstre_hareketleri').insert({
+            sirket_kodu: cariSirketKodu,
+            yil,
+            kaynak_blkodu: negHrBlkodu,
+            cari_kodu: cariRow.cari_kodu,
+            tarih: nowIso,
+            vade_tarihi: nowIso,
+            evrak_no: satisNo,
+            islem_turu_kodu: 9,
+            islem_turu: 'Mağaza Satışı',
+            aciklama: `${temizKalemler.length} kalem (${odemeTipi})`,
+            odeme_kanali: null,
+            borc: toplamTutar,
+            alacak: 0,
+            doviz_borc: 0,
+            doviz_alacak: 0,
+            doviz_birimi: 'TRY',
+            entegrasyon: `WEB_MGZ_${satisNo}`,
+            fatura_blkodu: negFatBlkodu,
+            devir_mi: false,
+            kaynak: 'web_magaza',
+          })
+
+          // Karma ödemede her peşin ödeme kanalını (Nakit / POS / Havale) ayrı alacak satırı olarak kaydet
+          // Böylece Kasa & Banka nakit akışı raporu ve net borç artışı (= cariPart) %100 doğru görünür.
+          const paidParts = odemeDetay.filter((p) => p.tip !== 'cari' && Number(p.tutar) > 0.01)
+          if (paidParts.length > 0) {
+            const paidPayloads = paidParts.map((p, idx) => ({
+              sirket_kodu: cariSirketKodu,
+              yil,
+              kaynak_blkodu: negHrBlkodu - 1 - idx,
+              cari_kodu: cariRow.cari_kodu,
+              tarih: nowIso,
+              vade_tarihi: nowIso,
+              evrak_no: satisNo,
+              islem_turu_kodu: p.tip === 'kart_pos' ? 6 : p.tip === 'havale' ? 4 : 3,
+              islem_turu:
+                p.tip === 'kart_pos'
+                  ? 'Mağaza POS Tahsilat'
+                  : p.tip === 'havale'
+                    ? 'Mağaza Havale Tahsilat'
+                    : 'Mağaza Nakit Tahsilat',
+              aciklama: `Parçalı ödeme peşinatı (${satisNo})`,
+              odeme_kanali:
+                p.tip === 'kart_pos' ? 'POS' : p.tip === 'havale' ? 'Banka Havale' : 'GENEL KASA',
+              borc: 0,
+              alacak: Number(p.tutar),
+              doviz_borc: 0,
+              doviz_alacak: 0,
+              doviz_birimi: 'TRY',
+              entegrasyon: `WEB_MGZ_PESIN_${p.tip.toUpperCase()}_${satisNo}`,
+              fatura_blkodu: negFatBlkodu,
+              devir_mi: false,
+              kaynak: 'web_magaza',
+            }))
+            await db.from('cari_ekstre_hareketleri').insert(paidPayloads)
+          }
+
+          const updatedCari = await recalculateCariSummary(db, cariSirketKodu, cariRow.cari_kodu, yil)
+          cariSync = {
+            synced: true,
+            cari_kodu: cariRow.cari_kodu,
+            cari_unvan: cariRow.unvan,
+            yeni_bakiye: updatedCari?.aktif_bakiye,
+          }
+        } else {
+          cariSync = { synced: false, error: 'Seçilen cari kart bulunamadı.' }
+        }
+      } catch (cErr) {
+        console.error('[magaza/satis POST] Cari senkron hatası:', cErr)
+        cariSync = { synced: false, error: (cErr as Error).message }
+      }
+    }
+
     return NextResponse.json({
       success: true,
       satis: {
@@ -408,6 +567,7 @@ export async function POST(req: NextRequest) {
         durum: 'tamamlandi',
       },
       syncResults,
+      cariSync,
     })
   } catch (e) {
     console.error('[magaza/satis POST] Hata:', e)
@@ -539,6 +699,47 @@ export async function PATCH(req: NextRequest) {
         })
       }
 
+      // Bağlı Akdağ Cari kaydı varsa kısmi iade alacağını yansıt
+      if (addedRefundTotal > 0.01) {
+        try {
+          const { data: linkedDebit } = await db
+            .from('cari_ekstre_hareketleri')
+            .select('sirket_kodu, yil, cari_kodu, fatura_blkodu')
+            .eq('evrak_no', sale.satis_no)
+            .eq('kaynak', 'web_magaza')
+            .gt('borc', 0)
+            .limit(1)
+            .maybeSingle()
+          if (linkedDebit) {
+            const negHr = await nextNegativeBlkodu(db, 'cari_ekstre_hareketleri', linkedDebit.sirket_kodu, linkedDebit.yil)
+            await db.from('cari_ekstre_hareketleri').insert({
+              sirket_kodu: linkedDebit.sirket_kodu,
+              yil: linkedDebit.yil,
+              kaynak_blkodu: negHr,
+              cari_kodu: linkedDebit.cari_kodu,
+              tarih: nowIso,
+              vade_tarihi: nowIso,
+              evrak_no: sale.satis_no,
+              islem_turu_kodu: 13,
+              islem_turu: 'Mağaza Kısmi İade',
+              aciklama: `POS kısmi iade (${newRefunds.length} kalem)`,
+              borc: 0,
+              alacak: addedRefundTotal,
+              doviz_borc: 0,
+              doviz_alacak: 0,
+              doviz_birimi: 'TRY',
+              entegrasyon: `WEB_MGZ_IADE_${sale.satis_no}`,
+              fatura_blkodu: linkedDebit.fatura_blkodu,
+              devir_mi: false,
+              kaynak: 'web_magaza',
+            })
+            await recalculateCariSummary(db, linkedDebit.sirket_kodu, linkedDebit.cari_kodu, linkedDebit.yil)
+          }
+        } catch (cErr) {
+          console.error('[magaza/satis PATCH kismi_iade] Cari güncelleme hatası:', cErr)
+        }
+      }
+
       return NextResponse.json({
         success: true,
         durum: nextStatus,
@@ -600,6 +801,49 @@ export async function PATCH(req: NextRequest) {
         aciklama: `Mağaza Elden Satış İptali / İade (${locked.satis_no})`,
         userId: admin.userId,
       })
+    }
+
+    // Bağlı Akdağ Cari kaydı varsa kalan net borcu iptal alacak satırıyla kapat
+    try {
+      const { data: linkedHrs } = await db
+        .from('cari_ekstre_hareketleri')
+        .select('sirket_kodu, yil, cari_kodu, fatura_blkodu, borc, alacak')
+        .eq('evrak_no', locked.satis_no)
+        .eq('kaynak', 'web_magaza')
+      if (linkedHrs && linkedHrs.length > 0) {
+        const netRemaining = Math.round(
+          linkedHrs.reduce((s, h) => s + Number(h.borc || 0) - Number(h.alacak || 0), 0) * 100
+        ) / 100
+        if (netRemaining > 0.01) {
+          const ref = linkedHrs[0]
+          const nowIso = new Date().toISOString()
+          const negHr = await nextNegativeBlkodu(db, 'cari_ekstre_hareketleri', ref.sirket_kodu, ref.yil)
+          await db.from('cari_ekstre_hareketleri').insert({
+            sirket_kodu: ref.sirket_kodu,
+            yil: ref.yil,
+            kaynak_blkodu: negHr,
+            cari_kodu: ref.cari_kodu,
+            tarih: nowIso,
+            vade_tarihi: nowIso,
+            evrak_no: locked.satis_no,
+            islem_turu_kodu: 13,
+            islem_turu: 'Mağaza Satış İptali',
+            aciklama: `POS satış iptali (${locked.satis_no})`,
+            borc: 0,
+            alacak: netRemaining,
+            doviz_borc: 0,
+            doviz_alacak: 0,
+            doviz_birimi: 'TRY',
+            entegrasyon: `WEB_MGZ_IPTAL_${locked.satis_no}`,
+            fatura_blkodu: ref.fatura_blkodu,
+            devir_mi: false,
+            kaynak: 'web_magaza',
+          })
+          await recalculateCariSummary(db, ref.sirket_kodu, ref.cari_kodu, ref.yil)
+        }
+      }
+    } catch (cErr) {
+      console.error('[magaza/satis PATCH iptal] Cari güncelleme hatası:', cErr)
     }
 
     return NextResponse.json({ success: true })

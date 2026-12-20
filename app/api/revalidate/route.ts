@@ -22,6 +22,7 @@ export async function POST(request: Request) {
     
     // unstable_cache ile fetch edilen verileri sıfırlamak için tag kullanıyoruz
     revalidateTag('products')
+    revalidateTag('banners')
 
     return NextResponse.json({
       revalidated: true,

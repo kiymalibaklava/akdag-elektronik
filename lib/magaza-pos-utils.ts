@@ -31,9 +31,11 @@ export interface MagazaProduct {
   fiyat: number | null
   bayi_fiyati: number | null
   para_birimi: string
+  bayi_para_birimi?: string | null
   liste_fiyat_tl: number | null
   bayi_fiyat_tl: number | null
   bayi_ozel_fiyat_tl?: number | null
+  price_warning?: string | null
   sescim?: {
     mode: 'ortak' | 'ozel'
     sescim_stok: number | null
@@ -684,3 +686,211 @@ export function escapeHtml(str: unknown): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;')
 }
+
+export interface SayimCatalogItem {
+  id: string
+  ad: string
+  marka: string | null
+  kategori: string | null
+  alt_kategori?: string | null
+  model_kodu: string | null
+  barkod: string | null
+  raf_kodu: string | null
+  fotograflar?: string[] | null
+  stok_adedi: number
+  stok_durumu?: string | null
+  kritik_stok?: number | null
+  liste_fiyat_tl: number
+}
+
+export interface SayimSummary {
+  toplamUrun: number
+  sayilanUrun: number
+  sayilmayanStokluUrun: number
+  esitUrun: number
+  fazlaUrun: number
+  eksikUrun: number
+  fazlaAdet: number
+  eksikAdet: number
+  netAdetFark: number
+  fazlaDegerTl: number
+  eksikDegerTl: number
+  netDegerFarkTl: number
+}
+
+/**
+ * Yıl sonu sayımında mevcut katalog ile sayılan adet haritasını karşılaştırarak
+ * fazla, eksik/fire, eşit, sayılmayan stoklu ürünler ve TL değer etkisini hesaplar.
+ */
+export function computeSayimSummary(
+  catalog: SayimCatalogItem[],
+  countedMap: Record<string, number>
+): SayimSummary {
+  let sayilanUrun = 0
+  let sayilmayanStokluUrun = 0
+  let esitUrun = 0
+  let fazlaUrun = 0
+  let eksikUrun = 0
+  let fazlaAdet = 0
+  let eksikAdet = 0
+  let fazlaDegerTl = 0
+  let eksikDegerTl = 0
+
+  for (const item of catalog) {
+    const sysQty = Math.trunc(Number(item.stok_adedi ?? 0))
+    const hasCount = Object.prototype.hasOwnProperty.call(countedMap, item.id)
+    if (!hasCount) {
+      if (sysQty > 0) sayilmayanStokluUrun += 1
+      continue
+    }
+
+    const countedQty = Math.max(0, Math.trunc(Number(countedMap[item.id] ?? 0)))
+    const diff = countedQty - sysQty
+    const unitTl = Math.max(0, Number(item.liste_fiyat_tl || 0))
+    sayilanUrun += 1
+
+    if (diff === 0) {
+      esitUrun += 1
+    } else if (diff > 0) {
+      fazlaUrun += 1
+      fazlaAdet += diff
+      fazlaDegerTl += diff * unitTl
+    } else {
+      eksikUrun += 1
+      eksikAdet += Math.abs(diff)
+      eksikDegerTl += Math.abs(diff) * unitTl
+    }
+  }
+
+  fazlaDegerTl = Math.round(fazlaDegerTl)
+  eksikDegerTl = Math.round(eksikDegerTl)
+
+  return {
+    toplamUrun: catalog.length,
+    sayilanUrun,
+    sayilmayanStokluUrun,
+    esitUrun,
+    fazlaUrun,
+    eksikUrun,
+    fazlaAdet,
+    eksikAdet,
+    netAdetFark: fazlaAdet - eksikAdet,
+    fazlaDegerTl,
+    eksikDegerTl,
+    netDegerFarkTl: fazlaDegerTl - eksikDegerTl,
+  }
+}
+
+/**
+ * Yazdırılabilir / PDF kaydedilebilir /logo.png başlıklı A4 Yıl Sonu Stok Sayım Fark Tutanağı.
+ */
+export function buildSayimReportHtml(params: {
+  title: string
+  note?: string
+  summary: SayimSummary
+  diffRows: Array<{
+    ad: string
+    marka: string | null
+    barkod: string | null
+    raf_kodu: string | null
+    sistem: number
+    sayilan: number
+    fark: number
+    degerFarkTl: number
+  }>
+  uncountedStockRows: Array<{
+    ad: string
+    marka: string | null
+    barkod: string | null
+    sistem: number
+  }>
+  logoUrl?: string
+}): string {
+  const logoUrl = params.logoUrl || '/logo.png'
+  const dateStr = new Date().toLocaleString('tr-TR')
+  const printScript = `<script>(function(){var imgs=Array.prototype.slice.call(document.images);var done=false;function go(){if(done)return;done=true;setTimeout(function(){window.print();setTimeout(function(){window.close();},300);},120);}if(!imgs.length){window.onload=go;return;}var pending=0;imgs.forEach(function(img){if(img.complete)return;pending++;function dec(){pending--;if(pending<=0)go();}img.addEventListener('load',dec);img.addEventListener('error',dec);});if(pending===0){window.onload=go;}else{setTimeout(go,2000);}})();</script>`
+
+  const diffHtml = params.diffRows
+    .map(
+      (r) => `<tr>
+        <td><strong>${escapeHtml(r.ad)}</strong>${r.marka ? `<div style="font-size:7pt;color:#64748b;">${escapeHtml(r.marka)}</div>` : ''}</td>
+        <td style="font-family:monospace;">${escapeHtml(r.barkod || '—')}</td>
+        <td style="font-family:monospace;">${escapeHtml(r.raf_kodu || '—')}</td>
+        <td class="num">${escapeHtml(r.sistem)}</td>
+        <td class="num"><strong>${escapeHtml(r.sayilan)}</strong></td>
+        <td class="num" style="font-weight:800;color:${r.fark > 0 ? '#047857' : '#b91c1c'};">${r.fark > 0 ? `+${escapeHtml(r.fark)}` : escapeHtml(r.fark)}</td>
+        <td class="num">${escapeHtml(formatTl(r.degerFarkTl))}</td>
+      </tr>`
+    )
+    .join('')
+
+  const uncountedHtml = params.uncountedStockRows
+    .slice(0, 120)
+    .map(
+      (r) => `<tr>
+        <td>${escapeHtml(r.ad)}${r.marka ? ` (${escapeHtml(r.marka)})` : ''}</td>
+        <td style="font-family:monospace;">${escapeHtml(r.barkod || '—')}</td>
+        <td class="num"><strong>${escapeHtml(r.sistem)}</strong></td>
+      </tr>`
+    )
+    .join('')
+
+  return `<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(params.title)}</title>
+  <style>
+    @page { size: A4; margin: 12mm; }
+    * { box-sizing: border-box; font-family: Arial, Helvetica, sans-serif; }
+    body { margin: 0; color: #0f172a; font-size: 8.5pt; line-height: 1.35; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #DA291C; padding-bottom: 10px; margin-bottom: 12px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+    .kpi { border: 1px solid #d1d5db; border-radius: 6px; padding: 8px 10px; background: #f8fafc; }
+    .kpi .lbl { font-size: 6.8pt; text-transform: uppercase; color: #64748b; font-weight: 700; }
+    .kpi .val { font-size: 12pt; font-weight: 900; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    h3 { margin: 12px 0 6px; font-size: 9pt; text-transform: uppercase; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; }
+    table { width: 100%; border-collapse: collapse; font-size: 7.8pt; }
+    th { background: #111827; color: #fff; text-align: left; padding: 5px 6px; }
+    td { border-bottom: 1px solid #e2e8f0; padding: 4px 6px; vertical-align: top; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .signs { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 28px; }
+    .sign { border-top: 1px solid #64748b; padding-top: 5px; font-size: 8pt; text-align: center; color: #475569; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div style="display:flex;align-items:center;gap:12px;">
+      <img src="${escapeHtml(logoUrl)}" alt="Akdağ Elektronik" style="height:44px;width:auto;object-fit:contain;" />
+      <div>
+        <div style="font-size:11pt;font-weight:900;">${escapeHtml(params.title)}</div>
+        <div style="font-size:7.8pt;color:#64748b;">Tarih: ${escapeHtml(dateStr)}${params.note ? ` • Not: ${escapeHtml(params.note)}` : ''}</div>
+      </div>
+    </div>
+    <div style="text-align:right;font-size:7.8pt;color:#64748b;">Akdağ Elektronik<br/>Stok &amp; Envanter Tutanağı</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="lbl">Sayılan / Toplam</div><div class="val">${params.summary.sayilanUrun} / ${params.summary.toplamUrun}</div></div>
+    <div class="kpi"><div class="lbl">Fazla (+)</div><div class="val" style="color:#047857;">+${params.summary.fazlaAdet} ad. (${escapeHtml(formatTl(params.summary.fazlaDegerTl))})</div></div>
+    <div class="kpi"><div class="lbl">Eksik / Fire (-)</div><div class="val" style="color:#b91c1c;">-${params.summary.eksikAdet} ad. (${escapeHtml(formatTl(params.summary.eksikDegerTl))})</div></div>
+    <div class="kpi"><div class="lbl">Sayılmayan Stoklu</div><div class="val" style="color:#b45309;">${params.summary.sayilmayanStokluUrun} ürün</div></div>
+  </div>
+  <h3>Sayım Farkı Olan Ürünler (${params.diffRows.length} kalem)</h3>
+  <table>
+    <thead><tr><th>Ürün</th><th>Barkod</th><th>Raf</th><th class="num">Sistem</th><th class="num">Sayılan</th><th class="num">Fark</th><th class="num">Değer Farkı</th></tr></thead>
+    <tbody>${diffHtml || '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:10px;">Sayılan ürünlerde stok farkı bulunmamaktadır.</td></tr>'}</tbody>
+  </table>
+  ${params.uncountedStockRows.length > 0 ? `<h3>Sayılmayan Ama Sistemde Stoğu Görünen Ürünler (${params.uncountedStockRows.length} ürün)</h3>
+  <table><thead><tr><th>Ürün</th><th>Barkod</th><th class="num">Sistem Stoğu</th></tr></thead><tbody>${uncountedHtml}</tbody></table>
+  ${params.uncountedStockRows.length > 120 ? `<div style="font-size:7pt;color:#64748b;margin-top:4px;">İlk 120 / ${params.uncountedStockRows.length} ürün listelendi; tam liste için Excel çıktısını kullanınız.</div>` : ''}` : ''}
+  <div class="signs">
+    <div class="sign">Sayımı Yapan (Ad Soyad / İmza)</div>
+    <div class="sign">Onaylayan Yönetici (Kaşe / İmza)</div>
+  </div>
+  ${printScript}
+</body>
+</html>`
+}
+
+export const YEAR_END_SAYIM_DRAFT_KEY = 'akdag-magaza-yil-sonu-sayim-draft-v1'

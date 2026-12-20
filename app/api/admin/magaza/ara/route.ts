@@ -7,22 +7,8 @@ import {
   getSescimStockInfoMap,
   verifyAdminFromRequest,
 } from '@/lib/stock-sync'
-import { dovizToTL, type KurData } from '@/lib/kur'
-
-async function getLiveKur(): Promise<KurData> {
-  try {
-    const res = await fetch('https://open.er-api.com/v6/latest/USD', { next: { revalidate: 3600 } })
-    if (res.ok) {
-      const json = await res.json()
-      const usdTry = Number(json?.rates?.TRY)
-      const usdEur = Number(json?.rates?.EUR)
-      if (usdTry > 0 && usdEur > 0) {
-        return { USD: usdTry, EUR: usdTry / usdEur, guncelleme: json?.time_last_update_utc || null }
-      }
-    }
-  } catch {}
-  return { USD: 48.4, EUR: 56.2, guncelleme: null, fallback: true }
-}
+import { dovizToTL, normalizeParaBirimi } from '@/lib/kur'
+import { getLiveKurServer } from '@/lib/kur-server'
 
 const SELECT_WITH_BARCODE =
   'id, slug, ad, marka, kategori, alt_kategori, aciklama, model_kodu, barkod, raf_kodu, fotograflar, fiyat, bayi_fiyati, para_birimi, bayi_para_birimi, stok_durumu, stok_adedi, kritik_stok'
@@ -127,15 +113,16 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 3. Kur, Sescim stok/fiyat, bayi özel fiyatı ve opsiyonel meta verisini paralel çek
+    // 3. Kur, (opsiyonel) Sescim stok/fiyat, bayi özel fiyatı ve opsiyonel meta verisini paralel çek
+    const sescimEnabled = Boolean(process.env.SESCIM_SUPABASE_URL && process.env.SESCIM_SERVICE_ROLE_KEY)
     const rowIds = rows.map((r) => r.id)
     const [kur, sescimMap, bayiCustomPricesRes, metaData] = await Promise.all([
-      getLiveKur(),
-      getSescimStockInfoMap(rowIds),
+      getLiveKurServer(),
+      sescimEnabled ? getSescimStockInfoMap(rowIds) : Promise.resolve(new Map()),
       bayiId && rowIds.length > 0
         ? db
             .from('urun_fiyatlari')
-            .select('urun_id, bayi_fiyati')
+            .select('urun_id, bayi_fiyati, para_birimi')
             .eq('bayi_id', bayiId)
             .in('urun_id', rowIds)
         : Promise.resolve({ data: [] as any[] }),
@@ -174,44 +161,64 @@ export async function GET(req: NextRequest) {
         : Promise.resolve(null),
     ])
 
-    const bayiCustomMap = new Map<string, number>()
+    const bayiCustomMap = new Map<string, { bayi_fiyati: number; para_birimi: string | null }>()
     for (const row of bayiCustomPricesRes.data || []) {
       if (row.urun_id && row.bayi_fiyati !== null && row.bayi_fiyati !== undefined) {
-        bayiCustomMap.set(row.urun_id, Number(row.bayi_fiyati))
+        bayiCustomMap.set(row.urun_id, {
+          bayi_fiyati: Number(row.bayi_fiyati),
+          para_birimi: row.para_birimi || null,
+        })
       }
     }
 
     const items = rows.map((p) => {
-      const pb = p.para_birimi || 'TRY'
-      const bayiPb = p.bayi_para_birimi || pb
-      const listeTL = p.fiyat ? dovizToTL(Number(p.fiyat), pb, kur) : null
-      const bayiTL = p.bayi_fiyati ? dovizToTL(Number(p.bayi_fiyati), bayiPb, kur) : listeTL
-      const customBayiRaw = bayiCustomMap.get(p.id)
+      const pb = normalizeParaBirimi(p.para_birimi, 'TRY')
+      const bayiPb = normalizeParaBirimi(p.bayi_para_birimi, pb)
+      const rawFiyat = p.fiyat !== null && p.fiyat !== undefined ? Number(p.fiyat) : null
+      const rawBayi = p.bayi_fiyati !== null && p.bayi_fiyati !== undefined ? Number(p.bayi_fiyati) : null
+      const listeTL = rawFiyat && rawFiyat > 0 ? dovizToTL(rawFiyat, pb, kur) : null
+      const bayiTL = rawBayi && rawBayi > 0 ? dovizToTL(rawBayi, bayiPb, kur) : null
+      const customBayi = bayiCustomMap.get(p.id)
       const bayiOzelTL =
-        customBayiRaw !== undefined && customBayiRaw > 0
-          ? dovizToTL(customBayiRaw, bayiPb, kur)
+        customBayi && customBayi.bayi_fiyati > 0
+          ? dovizToTL(customBayi.bayi_fiyati, normalizeParaBirimi(customBayi.para_birimi, bayiPb), kur)
           : null
-      const sescimInfo = sescimMap.get(p.id) || null
+
+      let price_warning: string | null = null
+      if (bayiTL && listeTL && bayiTL > listeTL) {
+        price_warning = 'Bayi fiyatı liste fiyatından yüksek'
+      } else if (rawBayi && rawBayi > 0 && pb !== bayiPb) {
+        price_warning = 'Liste ve bayi para birimi farklı'
+      }
+
+      const sescimInfo = sescimEnabled ? sescimMap.get(p.id) || null : null
 
       return {
         ...p,
+        para_birimi: pb,
+        bayi_para_birimi: bayiPb,
         barkod: p.barkod ?? null,
         raf_kodu: p.raf_kodu ?? null,
         liste_fiyat_tl: listeTL,
         bayi_fiyat_tl: bayiTL,
         bayi_ozel_fiyat_tl: bayiOzelTL,
-        sescim: sescimInfo
+        price_warning,
+        ...(sescimEnabled
           ? {
-              mode: sescimInfo.mode,
-              sescim_stok: sescimInfo.sescim_stok,
-              sescim_fiyat_tl:
-                sescimInfo.sescim_indirimli_fiyat && sescimInfo.sescim_indirimli_fiyat > 0
-                  ? dovizToTL(sescimInfo.sescim_indirimli_fiyat, pb, kur)
-                  : sescimInfo.sescim_fiyat
-                    ? dovizToTL(sescimInfo.sescim_fiyat, pb, kur)
-                    : null,
+              sescim: sescimInfo
+                ? {
+                    mode: sescimInfo.mode,
+                    sescim_stok: sescimInfo.sescim_stok,
+                    sescim_fiyat_tl:
+                      sescimInfo.sescim_indirimli_fiyat && sescimInfo.sescim_indirimli_fiyat > 0
+                        ? dovizToTL(sescimInfo.sescim_indirimli_fiyat, pb, kur)
+                        : sescimInfo.sescim_fiyat
+                          ? dovizToTL(sescimInfo.sescim_fiyat, pb, kur)
+                          : null,
+                  }
+                : { mode: 'ortak', sescim_stok: null, sescim_fiyat_tl: null },
             }
-          : { mode: 'ortak', sescim_stok: null, sescim_fiyat_tl: null },
+          : {}),
       }
     })
 
@@ -219,6 +226,7 @@ export async function GET(req: NextRequest) {
       items,
       exactBarcodeMatch,
       kur,
+      sescimEnabled,
       migrationRequired,
       ...(metaData ? { meta: metaData } : {}),
     })

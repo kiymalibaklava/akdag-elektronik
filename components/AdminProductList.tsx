@@ -27,7 +27,7 @@ import {
 } from 'lucide-react'
 import BarcodeSvg, { BarcodeLabelModal } from './BarcodeSvg'
 import BarcodeScannerModal from './BarcodeScannerModal'
-import { PARA_BIRIMLERI } from '@/lib/kur'
+import { PARA_BIRIMLERI, normalizeParaBirimi } from '@/lib/kur'
 import { createClient } from '@/lib/supabase'
 import { KATEGORILER, KATEGORI_HIYERARSI } from '@/lib/categories'
 import { compressImage } from './ImageCompressor'
@@ -253,8 +253,9 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
     setEditFiyat(prod.fiyat?.toString() || '')
     setEditBayiF(prod.bayi_fiyati?.toString() || '')
     setEditStok(prod.stok_durumu || 'stokta')
-    setEditParaBirimi(prod.para_birimi || 'USD')
-    setEditBayiParaBirimi(prod.bayi_para_birimi || 'USD')
+    const normPb = normalizeParaBirimi(prod.para_birimi, 'USD')
+    setEditParaBirimi(normPb)
+    setEditBayiParaBirimi(normalizeParaBirimi(prod.bayi_para_birimi, normPb))
     setEditStokAdedi((prod.stok_adedi ?? 0).toString())
     setEditKritikStok((prod.kritik_stok ?? 5).toString())
     setEditMarka(prod.marka || '')
@@ -285,6 +286,8 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
       }
     }
     const sonFotograflar = [...editFotograflar, ...yeniUrls]
+    const normPb = normalizeParaBirimi(editParaBirimi, 'USD')
+    const normBayiPb = normalizeParaBirimi(editBayiParaBirimi, normPb)
     await supabase.from('urunler').update({
       ad: editAd.trim(),
       aciklama: editAciklama.trim(),
@@ -297,8 +300,8 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
       stok_durumu: stokDurumu,
       stok_adedi: stokAdedi,
       kritik_stok: kritikStok,
-      para_birimi: editParaBirimi,
-      bayi_para_birimi: editBayiParaBirimi,
+      para_birimi: normPb,
+      bayi_para_birimi: normBayiPb,
       marka: editMarka.trim() || null,
       kullanim_alani: editKullanim.trim() || null,
       model_kodu: editModelKodu.trim() || null,
@@ -358,20 +361,23 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
       const workbook = XLSX.read(data, { type: 'array' })
       const worksheet = workbook.Sheets[workbook.SheetNames[0]]
       const jsonData = XLSX.utils.sheet_to_json<any>(worksheet)
-      const upsertData = jsonData.map(row => ({
-        ...(row['ID'] || row['ID (SİSTEM)'] ? { id: row['ID'] || row['ID (SİSTEM)'] } : {}),
-        ad: row['ÜRÜN ADI'] || row['Ürün Adı'],
-        kategori: row['KATEGORİ'] || row['Kategori'],
-        marka: (row['MARKA'] || row['Marka']) !== '-' ? (row['MARKA'] || row['Marka']) : null,
-        model_kodu: row['STOK KODU'] || row['Stok Kodu'] || row['MODEL KODU'] || null,
-        fiyat: parseFloat(row['FİYAT'] || row['Fiyat']) || 0,
-        para_birimi: row['PARA BİRİMİ'] || row['Para Birimi'] || 'TRY',
-        bayi_fiyati: parseFloat(row['BAYİ FİYATI'] || row['Bayi Fiyatı']) || null,
-        bayi_para_birimi: row['BAYİ PARA BİRİMİ'] || row['Bayi Para Birimi'] || 'TRY',
-        stok_adedi: parseInt(row['STOK ADEDİ'] || row['Stok Adedi']) || 0,
-        stok_durumu: (row['STOK DURUMU'] || row['Stok Durumu']) === 'Stokta' ? 'stokta' : (row['STOK DURUMU'] || row['Stok Durumu']) === 'Tükendi' ? 'tukendi' : 'siparise_gore',
-        fiyat_guncelleme: new Date().toISOString()
-      })).filter(item => item.ad && item.kategori)
+      const upsertData = jsonData.map(row => {
+        const normPb = normalizeParaBirimi(row['PARA BİRİMİ'] || row['Para Birimi'], 'TRY')
+        return {
+          ...(row['ID'] || row['ID (SİSTEM)'] ? { id: row['ID'] || row['ID (SİSTEM)'] } : {}),
+          ad: row['ÜRÜN ADI'] || row['Ürün Adı'],
+          kategori: row['KATEGORİ'] || row['Kategori'],
+          marka: (row['MARKA'] || row['Marka']) !== '-' ? (row['MARKA'] || row['Marka']) : null,
+          model_kodu: row['STOK KODU'] || row['Stok Kodu'] || row['MODEL KODU'] || null,
+          fiyat: parseFloat(row['FİYAT'] || row['Fiyat']) || 0,
+          para_birimi: normPb,
+          bayi_fiyati: parseFloat(row['BAYİ FİYATI'] || row['Bayi Fiyatı']) || null,
+          bayi_para_birimi: normalizeParaBirimi(row['BAYİ PARA BİRİMİ'] || row['Bayi Para Birimi'], normPb),
+          stok_adedi: parseInt(row['STOK ADEDİ'] || row['Stok Adedi']) || 0,
+          stok_durumu: (row['STOK DURUMU'] || row['Stok Durumu']) === 'Stokta' ? 'stokta' : (row['STOK DURUMU'] || row['Stok Durumu']) === 'Tükendi' ? 'tukendi' : 'siparise_gore',
+          fiyat_guncelleme: new Date().toISOString()
+        }
+      }).filter(item => item.ad && item.kategori)
       if (upsertData.length > 0) {
         const supabase = createClient()
         const { error } = await supabase.from('urunler').upsert(upsertData, { onConflict: 'id' })
@@ -818,7 +824,13 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
                       <div className="flex">
                         <select 
                           value={editParaBirimi} 
-                          onChange={e => setEditParaBirimi(e.target.value)} 
+                          onChange={e => {
+                            const nextPb = e.target.value
+                            if (editBayiParaBirimi === editParaBirimi) {
+                              setEditBayiParaBirimi(nextPb)
+                            }
+                            setEditParaBirimi(nextPb)
+                          }} 
                           className="input-dark rounded-l-xl rounded-r-none border-r-0 w-24 flex-shrink-0 cursor-pointer text-xs"
                         >
                           {PARA_BIRIMLERI.map(p => <option key={p.value} value={p.value}>{p.symbol} {p.value}</option>)}
@@ -854,6 +866,24 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
                       </div>
                     </div>
                   </div>
+
+                  {editBayiF && editParaBirimi !== editBayiParaBirimi && (
+                    <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-400">
+                      <AlertCircle size={14} className="flex-shrink-0" />
+                      <span>
+                        Uyarı: Satış para birimi (<strong>{editParaBirimi}</strong>) ile bayi para birimi (<strong>{editBayiParaBirimi}</strong>) farklı.
+                      </span>
+                    </div>
+                  )}
+                  {editBayiF &&
+                    editFiyat &&
+                    editParaBirimi === editBayiParaBirimi &&
+                    parseFloat(editBayiF) > parseFloat(editFiyat) && (
+                      <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-400">
+                        <AlertCircle size={14} className="flex-shrink-0" />
+                        <span>Uyarı: Bayi fiyatı ({editBayiF} {editBayiParaBirimi}) satış fiyatından ({editFiyat} {editParaBirimi}) yüksek!</span>
+                      </div>
+                    )}
 
                   {/* Stok & Durum */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

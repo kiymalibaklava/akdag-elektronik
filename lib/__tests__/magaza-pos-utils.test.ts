@@ -13,8 +13,11 @@ import {
   computeZReportSummary,
   getRemainingRefundableQty,
   escapeHtml,
+  computeSayimSummary,
+  buildSayimReportHtml,
   type MagazaProduct,
   type MagazaSatisRow,
+  type SayimCatalogItem,
 } from '../magaza-pos-utils'
 
 const sampleProduct: MagazaProduct = {
@@ -343,6 +346,54 @@ describe('magaza-pos-utils', () => {
       expect(escapeHtml(`<script>alert("x&y'z")</script>`)).toBe(
         '&lt;script&gt;alert(&quot;x&amp;y&#039;z&quot;)&lt;/script&gt;'
       )
+    })
+  })
+
+  describe('year-end sayim helpers', () => {
+    const catalog: SayimCatalogItem[] = [
+      { id: '1', ad: 'Hoparlör A', marka: 'RCF', kategori: 'Ses', model_kodu: 'A', barkod: '111', raf_kodu: 'R1', stok_adedi: 5, liste_fiyat_tl: 1000 },
+      { id: '2', ad: 'Mikser B', marka: 'Midas', kategori: 'Ses', model_kodu: 'B', barkod: null, raf_kodu: null, stok_adedi: 3, liste_fiyat_tl: 2000 },
+      { id: '3', ad: 'Kablo C', marka: 'Klotz', kategori: 'Kablo', model_kodu: 'C', barkod: '333', raf_kodu: 'R2', stok_adedi: 4, liste_fiyat_tl: 500 },
+      { id: '4', ad: 'Stand D', marka: null, kategori: 'Stand', model_kodu: null, barkod: null, raf_kodu: null, stok_adedi: 2, liste_fiyat_tl: 300 },
+      { id: '5', ad: 'Stoksuz E', marka: null, kategori: 'Stand', model_kodu: null, barkod: null, raf_kodu: null, stok_adedi: 0, liste_fiyat_tl: 100 },
+    ]
+
+    it('computes excess, missing/fire, equal, uncounted in-stock items and TL value impact', () => {
+      const s = computeSayimSummary(catalog, {
+        '1': 7, // +2 * 1000 = +2000
+        '2': 1, // -2 * 2000 = -4000
+        '3': 4, // 0
+      })
+      expect(s.toplamUrun).toBe(5)
+      expect(s.sayilanUrun).toBe(3)
+      expect(s.esitUrun).toBe(1)
+      expect(s.fazlaUrun).toBe(1)
+      expect(s.eksikUrun).toBe(1)
+      expect(s.fazlaAdet).toBe(2)
+      expect(s.eksikAdet).toBe(2)
+      expect(s.netAdetFark).toBe(0)
+      expect(s.fazlaDegerTl).toBe(2000)
+      expect(s.eksikDegerTl).toBe(4000)
+      expect(s.netDegerFarkTl).toBe(-2000)
+      // Item 4 has stock 2 and is uncounted; item 5 has stock 0 so excluded
+      expect(s.sayilmayanStokluUrun).toBe(1)
+    })
+
+    it('builds XSS-safe printable sayim HTML with logo', () => {
+      const s = computeSayimSummary(catalog, { '1': 7 })
+      const html = buildSayimReportHtml({
+        title: 'Yıl Sonu Sayım <script>x()</script>',
+        summary: s,
+        diffRows: [
+          { ad: 'Hoparlör <b>A</b>', marka: 'RCF', barkod: '111', raf_kodu: 'R1', sistem: 5, sayilan: 7, fark: 2, degerFarkTl: 2000 },
+        ],
+        uncountedStockRows: [{ ad: 'Mikser B', marka: 'Midas', barkod: null, sistem: 3 }],
+        logoUrl: 'https://akdag.test/logo.png',
+      })
+      expect(html).toContain('https://akdag.test/logo.png')
+      expect(html).not.toContain('<script>x()</script>')
+      expect(html).toContain('&lt;b&gt;A&lt;/b&gt;')
+      expect(html).toContain('Sayım Farkı Olan Ürünler')
     })
   })
 })

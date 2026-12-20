@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import { ShoppingCart, Check, MessageCircle } from 'lucide-react'
 import { addToCart } from '@/lib/cart'
-import { dovizToTL, type KurData } from '@/lib/kur'
+import { DEFAULT_KUR, dovizToTL, normalizeParaBirimi, type KurData } from '@/lib/kur'
 import { getKurClient } from '@/lib/kur-client'
 import { createClient } from '@/lib/supabase'
 
@@ -23,7 +23,7 @@ interface Props {
 
 export default function AddToCartButton({ urun, isBayi }: Props) {
   const [added, setAdded] = useState(false)
-  const [kur, setKur] = useState<KurData>({ USD: 32.5, EUR: 35.2, guncelleme: null })
+  const [kur, setKur] = useState<KurData>(DEFAULT_KUR)
   const [isBayiAuth, setIsBayiAuth] = useState(isBayi)
   const [liveBayiFiyati, setLiveBayiFiyati] = useState<number | null | undefined>(urun.bayi_fiyati)
   const [liveBayiPb, setLiveBayiPb] = useState<string | undefined>(urun.bayi_para_birimi)
@@ -57,9 +57,9 @@ export default function AddToCartButton({ urun, isBayi }: Props) {
   const handleAdd = () => {
     if (!activeIsBayi) return
     
-    const pb = urun.para_birimi || 'TRY'
+    const pb = normalizeParaBirimi(urun.para_birimi, 'TRY')
     const effectiveBayiFiyati = liveBayiFiyati ?? urun.bayi_fiyati
-    const effectiveBayiPb = liveBayiPb || urun.bayi_para_birimi || pb
+    const effectiveBayiPb = normalizeParaBirimi(liveBayiPb || urun.bayi_para_birimi, pb)
 
     // Sepette TL cinsinden tutuyoruz (ödeme TL ile)
     const fiyatTL = dovizToTL(urun.fiyat, pb, kur)

@@ -35,6 +35,9 @@ export default function MagazaZReportModal({ rangeLabel, summary, sales, onClose
     const win = window.open('', '_blank', isThermal ? 'width=380,height=640' : 'width=840,height=900')
     if (!win) return
 
+    const logoUrl = `${window.location.origin}/logo.png`
+    const printScript = `<script>(function(){var imgs=Array.prototype.slice.call(document.images);var done=false;function go(){if(done)return;done=true;setTimeout(function(){window.print();setTimeout(function(){window.close();},300);},120);}if(!imgs.length){window.onload=go;return;}var pending=0;imgs.forEach(function(img){if(img.complete)return;pending++;function dec(){pending--;if(pending<=0)go();}img.addEventListener('load',dec);img.addEventListener('error',dec);});if(pending===0){window.onload=go;}else{setTimeout(go,2000);}})();</script>`
+
     const nowStr = new Date().toLocaleString('tr-TR')
     const topRows = (summary.topProducts || [])
       .map(
@@ -62,8 +65,8 @@ export default function MagazaZReportModal({ rangeLabel, summary, sales, onClose
       </head>
       <body>
         <div style="text-align:center;">
-          <div style="font-size:${isThermal ? '12pt' : '20px'};font-weight:900;">AKDAĞ ELEKTRONİK</div>
-          <div style="font-size:${isThermal ? '8.5pt' : '12px'};font-weight:700;margin-top:2px;">MAĞAZA KASA / Z-RAPORU</div>
+          <img src="${escapeHtml(logoUrl)}" alt="Akdağ Elektronik" style="height:${isThermal ? '36px' : '54px'};width:auto;object-fit:contain;margin:0 auto 4px;display:block;" />
+          <div style="font-size:${isThermal ? '8.5pt' : '12px'};font-weight:800;margin-top:2px;">MAĞAZA KASA / Z-RAPORU</div>
           <div style="font-size:${isThermal ? '7.5pt' : '10px'};color:#64748b;margin-top:2px;">Dönem: ${escapeHtml(rangeLabel)} • ${escapeHtml(nowStr)}</div>
         </div>
         <div class="sep"></div>
@@ -86,7 +89,7 @@ export default function MagazaZReportModal({ rangeLabel, summary, sales, onClose
         ${topRows ? `<div class="sep"></div><div style="font-weight:800;margin-bottom:4px;text-transform:uppercase;font-size:${isThermal ? '8pt' : '10px'};">En Çok Satan Ürünler</div>${topRows}` : ''}
         <div class="sep"></div>
         <div style="text-align:center;font-size:7.5pt;color:#64748b;">Akdağ Elektronik Tablet POS — İç Yönetim Raporu</div>
-        <script>window.onload=function(){window.print();setTimeout(function(){window.close();},300);};</script>
+        ${printScript}
       </body>
       </html>
     `)

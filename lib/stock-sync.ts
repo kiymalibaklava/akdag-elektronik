@@ -9,6 +9,8 @@ export type StockChangeSource =
   | 'akdag_b2b'
   | 'sescim_online'
   | 'iade_iptal'
+  | 'cari_teklif'
+  | 'cari_fatura'
 
 export interface StockChangeParams {
   urunId: string
@@ -17,6 +19,7 @@ export interface StockChangeParams {
   referansNo?: string | null
   aciklama?: string | null
   userId?: string | null
+  skipRevalidate?: boolean
 }
 
 export interface StockChangeResult {
@@ -139,8 +142,17 @@ async function pingSescimRevalidate() {
  * 3. Ürün Sescim'de özel stok kullanmıyorsa (sescim_stok === null -> Ortak Stok), Sescim önbelleğini tetikler.
  *    Özel stok varsa Sescim'in manuel stoğuna ASLA dokunmaz.
  */
+export async function flushMasterStockRevalidate(hasOrtakChange = true): Promise<void> {
+  try {
+    revalidateTag('products')
+  } catch {}
+  if (hasOrtakChange) {
+    await pingSescimRevalidate()
+  }
+}
+
 export async function applyMasterStockChange(params: StockChangeParams): Promise<StockChangeResult> {
-  const { urunId, delta, kaynak, referansNo = null, aciklama = null, userId = null } = params
+  const { urunId, delta, kaynak, referansNo = null, aciklama = null, userId = null, skipRevalidate = false } = params
   const db = createAkdagAdminClient()
 
   let eskiStok = 0
@@ -210,10 +222,12 @@ export async function applyMasterStockChange(params: StockChangeParams): Promise
     } catch {}
   }
 
-  // 2. Akdağ Next.js önbelleğini temizle
-  try {
-    revalidateTag('products')
-  } catch {}
+  // 2. Akdağ Next.js önbelleğini temizle (toplu işlemlerde sonunda tek seferde çağrılabilir)
+  if (!skipRevalidate) {
+    try {
+      revalidateTag('products')
+    } catch {}
+  }
 
   // 3. Sescim ortak / özel stok durumunu kontrol et
   let sescimMode: 'ortak' | 'ozel' | 'bilinmiyor' = 'bilinmiyor'
@@ -223,7 +237,9 @@ export async function applyMasterStockChange(params: StockChangeParams): Promise
   if (!info || info.mode === 'ortak') {
     sescimMode = 'ortak'
     // Ortak stoklu ürün: Sescim doğrudan Akdağ urunler.stok_adedi'ni okuduğu için önbelleğini yenile
-    await pingSescimRevalidate()
+    if (!skipRevalidate) {
+      await pingSescimRevalidate()
+    }
   } else {
     sescimMode = 'ozel'
     // Özel Sescim stoğu tanımlı — Sescim'in manuel kotasına dokunulmaz

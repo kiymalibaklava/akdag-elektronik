@@ -377,8 +377,149 @@ html[data-theme="light"] .bg-brand-red .text-white,
 html[data-theme="light"] .bg-green-600.text-white,
 html[data-theme="light"] .bg-green-600 .text-white,
 html[data-theme="light"] .bg-emerald-600.text-white,
+html[data-theme="light"] .bg-emerald-600.text-white,
+html[data-theme="light"] .bg-emerald-600 .text-white,
 html[data-theme="light"] .hover\:bg-brand-red:hover.hover\:text-white:hover {
   color: #FFFFFF !important;
+}
+
+/* ── Akdağ Cari (.cari-root) — Açık Tema Yüksek Kontrast Kuralları ── */
+html[data-theme="light"] .cari-root .bg-\[\#0B0B0B\] { background-color: #F8FAFC !important; }
+html[data-theme="light"] .cari-root .bg-\[\#09090B\] { background-color: #F0F2F5 !important; }
+html[data-theme="light"] .cari-root .bg-\[\#0F0F0F\] { background-color: #FFFFFF !important; }
+html[data-theme="light"] .cari-root .bg-\[\#0F0F0F\]\/95 { background-color: rgba(255, 255, 255, 0.96) !important; }
+html[data-theme="light"] .cari-root .bg-\[\#111114\] { background-color: #FFFFFF !important; }
+html[data-theme="light"] .cari-root .bg-\[\#121212\] { background-color: #F8FAFC !important; }
+html[data-theme="light"] .cari-root .bg-\[\#121216\] { background-color: #F8FAFC !important; }
+html[data-theme="light"] .cari-root .bg-\[\#141418\] { background-color: #F8FAFC !important; }
+html[data-theme="light"] .cari-root .bg-\[\#0D0D10\] { background-color: #FFFFFF !important; }
+html[data-theme="light"] .cari-root .bg-\[\#18181D\] { background-color: #F1F5F9 !important; }
+html[data-theme="light"] .cari-root .bg-\[\#0B0B0E\]\/90 { background-color: rgba(255, 255, 255, 0.96) !important; }
+
+html[data-theme="light"] .cari-root .divide-white\/5 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+html[data-theme="light"] .cari-root .hover\:bg-white\/\[0\.03\]:hover,
+html[data-theme="light"] .cari-root .hover\:bg-white\/\[0\.04\]:hover,
+html[data-theme="light"] .cari-root .hover\:bg-white\/\[0\.05\]:hover {
+  background-color: rgba(15, 23, 42, 0.035) !important;
+}
+html[data-theme="light"] .cari-root .hover\:bg-white\/10:hover,
+html[data-theme="light"] .cari-root .hover\:bg-white\/\[0\.1\]:hover {
+  background-color: rgba(15, 23, 42, 0.07) !important;
+}
+html[data-theme="light"] .cari-root .border-white\/\[0\.07\],
+html[data-theme="light"] .cari-root .border-white\/\[0\.08\],
+html[data-theme="light"] .cari-root .border-white\/\[0\.09\],
+html[data-theme="light"] .cari-root .border-white\/\[0\.1\] {
+  border-color: rgba(15, 23, 42, 0.11) !important;
+}
+html[data-theme="light"] .cari-root .bg-white\/\[0\.04\],
+html[data-theme="light"] .cari-root .bg-white\/\[0\.05\],
+html[data-theme="light"] .cari-root .bg-white\/\[0\.06\] {
+  background-color: rgba(15, 23, 42, 0.04) !important;
+}
+
+/* Açık zeminde okunabilir yüksek kontrast aksan metinler */
+html[data-theme="light"] .cari-root .text-emerald-400,
+html[data-theme="light"] .cari-root .text-emerald-300 { color: #059669 !important; }
+html[data-theme="light"] .cari-root .text-amber-400,
+html[data-theme="light"] .cari-root .text-amber-300 { color: #B45309 !important; }
+html[data-theme="light"] .cari-root .text-purple-400,
+html[data-theme="light"] .cari-root .text-purple-300 { color: #7C3AED !important; }
+html[data-theme="light"] .cari-root .text-sky-400,
+html[data-theme="light"] .cari-root .text-sky-300 { color: #0284C7 !important; }
+html[data-theme="light"] .cari-root .text-red-400,
+html[data-theme="light"] .cari-root .text-red-300 { color: #DC2626 !important; }
+html[data-theme="light"] .cari-root .text-orange-300 { color: #C2410C !important; }
+html[data-theme="light"] .cari-root .text-rose-300 { color: #BE123C !important; }
+
+/* Açık zeminde rozet & dolu renkli buton beyaz yazı koruması */
+html[data-theme="light"] .cari-root .bg-red-600,
+html[data-theme="light"] .cari-root .bg-red-600.text-white,
+html[data-theme="light"] .cari-root .bg-emerald-600,
+html[data-theme="light"] .cari-root .bg-emerald-600.text-white,
+html[data-theme="light"] .cari-root .bg-sky-600,
+html[data-theme="light"] .cari-root .bg-sky-600.text-white,
+html[data-theme="light"] .cari-root .bg-amber-600,
+html[data-theme="light"] .cari-root .bg-amber-600.text-white,
+html[data-theme="light"] .cari-root .bg-purple-600,
+html[data-theme="light"] .cari-root .bg-purple-600.text-white,
+html[data-theme="light"] .cari-root .bg-rose-600,
+html[data-theme="light"] .cari-root .bg-rose-600.text-white,
+html[data-theme="light"] .cari-root .bg-brand-red.text-white {
+  color: #FFFFFF !important;
+}
+html[data-theme="light"] .cari-root .bg-red-500\/10,
+html[data-theme="light"] .cari-root .bg-red-500\/15,
+html[data-theme="light"] .cari-root .bg-red-500\/20,
+html[data-theme="light"] .cari-root .bg-brand-red\/15 { background-color: rgba(220, 38, 38, 0.09) !important; }
+html[data-theme="light"] .cari-root .bg-rose-500\/15,
+html[data-theme="light"] .cari-root .bg-rose-500\/20,
+html[data-theme="light"] .cari-root .bg-rose-600\/25 { background-color: rgba(225, 29, 72, 0.1) !important; }
+html[data-theme="light"] .cari-root .bg-emerald-500\/10,
+html[data-theme="light"] .cari-root .bg-emerald-500\/15,
+html[data-theme="light"] .cari-root .bg-emerald-500\/20,
+html[data-theme="light"] .cari-root .bg-emerald-600\/20 { background-color: rgba(5, 150, 105, 0.1) !important; }
+html[data-theme="light"] .cari-root .bg-purple-500\/15,
+html[data-theme="light"] .cari-root .bg-purple-500\/20 { background-color: rgba(124, 58, 237, 0.1) !important; }
+html[data-theme="light"] .cari-root .bg-sky-500\/15,
+html[data-theme="light"] .cari-root .bg-sky-500\/20,
+html[data-theme="light"] .cari-root .bg-sky-600\/20 { background-color: rgba(2, 132, 199, 0.1) !important; }
+html[data-theme="light"] .cari-root .bg-amber-500\/10,
+html[data-theme="light"] .cari-root .bg-amber-500\/15,
+html[data-theme="light"] .cari-root .bg-amber-500\/20 { background-color: rgba(217, 119, 6, 0.1) !important; }
+
+/* Açık temada toast bildirim kontrastı */
+html[data-theme="light"] .cari-root .bg-emerald-950\/90 { background-color: #ECFDF5 !important; color: #065F46 !important; }
+html[data-theme="light"] .cari-root .bg-red-950\/90 { background-color: #FEF2F2 !important; color: #991B1B !important; }
+
+/* ── Akdağ Mağaza POS (.magaza-root) — Açık Tema Kontrast Koruması ── */
+html[data-theme="light"] .magaza-root .bg-\[\#0F0F0F\] { background-color: #FFFFFF !important; }
+html[data-theme="light"] .magaza-root .bg-\[\#121212\] { background-color: #F8FAFC !important; }
+html[data-theme="light"] .magaza-root .bg-red-600,
+html[data-theme="light"] .magaza-root .bg-red-600.text-white,
+html[data-theme="light"] .magaza-root .bg-emerald-600,
+html[data-theme="light"] .magaza-root .bg-emerald-600.text-white,
+html[data-theme="light"] .magaza-root .bg-sky-600,
+html[data-theme="light"] .magaza-root .bg-sky-600.text-white,
+html[data-theme="light"] .magaza-root .bg-amber-600,
+html[data-theme="light"] .magaza-root .bg-amber-600.text-white,
+html[data-theme="light"] .magaza-root .bg-purple-600,
+html[data-theme="light"] .magaza-root .bg-purple-600.text-white,
+html[data-theme="light"] .magaza-root .bg-brand-red,
+html[data-theme="light"] .magaza-root .bg-brand-red.text-white {
+  color: #FFFFFF !important;
+}
+html[data-theme="light"] .magaza-root .bg-emerald-600\/20,
+html[data-theme="light"] .magaza-root .bg-emerald-500\/10,
+html[data-theme="light"] .magaza-root .bg-emerald-500\/15 { background-color: rgba(5, 150, 105, 0.1) !important; }
+html[data-theme="light"] .magaza-root .bg-red-600\/20,
+html[data-theme="light"] .magaza-root .bg-red-500\/10,
+html[data-theme="light"] .magaza-root .bg-red-500\/15 { background-color: rgba(220, 38, 38, 0.09) !important; }
+html[data-theme="light"] .magaza-root .bg-sky-500\/15 { background-color: rgba(2, 132, 199, 0.1) !important; }
+html[data-theme="light"] .magaza-root .bg-amber-500\/15,
+html[data-theme="light"] .magaza-root .bg-amber-500\/20 { background-color: rgba(217, 119, 6, 0.12) !important; }
+html[data-theme="light"] .magaza-root .text-emerald-500 { color: #059669 !important; }
+html[data-theme="light"] .magaza-root .text-sky-400 { color: #0284C7 !important; }
+html[data-theme="light"] .magaza-root .text-amber-400,
+html[data-theme="light"] .magaza-root .text-amber-500 { color: #B45309 !important; }
+html[data-theme="light"] .magaza-root .text-red-500 { color: #DC2626 !important; }
+
+/* ── Ürün Galerisi Geçiş Animasyonu (framer-motion yerine hafif CSS) ── */
+@keyframes galleryFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-gallery-fade-in {
+  animation: galleryFadeIn 0.25s ease-out both;
 }
 
 /* ── Global Yazdırma & PDF Çıktısı Sıfırlaması ── */

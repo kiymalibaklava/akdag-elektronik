@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { motion, AnimatePresence } from 'framer-motion'
 import { SlidersHorizontal, Filter, X, RotateCcw, ChevronRight, FolderTree } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -393,77 +392,70 @@ export default function ProductFilters({ markalar, kullanimAlanlari, searchParam
         </div>
       </aside>
 
-      {/* Mobil Yan Pencere (Drawer - Framer Motion) */}
+      {/* Mobil Yan Pencere (Drawer - Saf CSS geçiş) */}
       {mounted &&
         createPortal(
-          <AnimatePresence>
-            {isOpen && (
-              <div className="fixed inset-0 z-[9999] lg:hidden">
-                <motion.div
-                  key="filter-backdrop"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="fixed inset-0 bg-black/75 backdrop-blur-sm"
+          <div
+            className={`fixed inset-0 z-[9999] lg:hidden transition-opacity duration-200 ${
+              isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+            }`}
+            aria-hidden={!isOpen}
+          >
+            <div
+              className="fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity duration-200"
+              onClick={() => setIsOpen(false)}
+            />
+
+            <div
+              className={`fixed top-0 left-0 h-[100dvh] max-h-[100dvh] w-[300px] sm:w-[340px] bg-[#141414] z-[10000] shadow-2xl flex flex-col border-r border-white/10 transition-transform duration-300 ease-out ${
+                isOpen ? 'translate-x-0' : '-translate-x-full'
+              }`}
+            >
+              <div className="flex items-center justify-between px-5 py-4 border-b border-white/10 bg-[#0F0F0F] shrink-0">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal size={17} className="text-brand-red" />
+                  <span className="font-display font-black text-sm tracking-[0.15em] uppercase text-white">
+                    FİLTRELER
+                  </span>
+                </div>
+                <button
+                  type="button"
                   onClick={() => setIsOpen(false)}
-                />
-
-                <motion.div
-                  key="filter-panel"
-                  initial={{ x: '-100%' }}
-                  animate={{ x: 0 }}
-                  exit={{ x: '-100%' }}
-                  transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-                  className="fixed top-0 left-0 h-[100dvh] max-h-[100dvh] w-[300px] sm:w-[340px] bg-[#141414] z-[10000] shadow-2xl flex flex-col border-r border-white/10"
+                  className="text-white/50 hover:text-brand-red transition-colors cursor-pointer"
+                  aria-label="Kapat"
                 >
-                  <div className="flex items-center justify-between px-5 py-4 border-b border-white/10 bg-[#0F0F0F] shrink-0">
-                    <div className="flex items-center gap-2">
-                      <SlidersHorizontal size={17} className="text-brand-red" />
-                      <span className="font-display font-black text-sm tracking-[0.15em] uppercase text-white">
-                        FİLTRELER
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsOpen(false)}
-                      className="text-white/50 hover:text-brand-red transition-colors cursor-pointer"
-                      aria-label="Kapat"
-                    >
-                      <X size={22} />
-                    </button>
-                  </div>
-
-                  <div className="flex-1 overflow-y-auto p-5 custom-scrollbar">
-                    {renderFormFields('mobile-filter-form')}
-                  </div>
-
-                  <div className="p-4 bg-[#0F0F0F] border-t border-white/10 flex gap-2.5 shrink-0">
-                    {hasFilters && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsOpen(false)
-                          router.push(clearFiltersUrl)
-                        }}
-                        className="px-4 py-3 bg-white/5 hover:bg-white/10 text-white/80 text-xs font-display font-bold tracking-widest uppercase transition-colors rounded-xl cursor-pointer"
-                      >
-                        Temizle
-                      </button>
-                    )}
-                    <button
-                      type="submit"
-                      form="mobile-filter-form"
-                      className="flex-1 bg-brand-red hover:bg-brand-red-dark text-white flex items-center justify-center gap-2 text-xs py-3 font-display font-bold tracking-widest uppercase transition-colors rounded-xl shadow-md cursor-pointer"
-                    >
-                      <Filter size={14} />
-                      Uygula
-                    </button>
-                  </div>
-                </motion.div>
+                  <X size={22} />
+                </button>
               </div>
-            )}
-          </AnimatePresence>,
+
+              <div className="flex-1 overflow-y-auto p-5 custom-scrollbar">
+                {renderFormFields('mobile-filter-form')}
+              </div>
+
+              <div className="p-4 bg-[#0F0F0F] border-t border-white/10 flex gap-2.5 shrink-0">
+                {hasFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOpen(false)
+                      router.push(clearFiltersUrl)
+                    }}
+                    className="px-4 py-3 bg-white/5 hover:bg-white/10 text-white/80 text-xs font-display font-bold tracking-widest uppercase transition-colors rounded-xl cursor-pointer"
+                  >
+                    Temizle
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  form="mobile-filter-form"
+                  className="flex-1 bg-brand-red hover:bg-brand-red-dark text-white flex items-center justify-center gap-2 text-xs py-3 font-display font-bold tracking-widest uppercase transition-colors rounded-xl shadow-md cursor-pointer"
+                >
+                  <Filter size={14} />
+                  Uygula
+                </button>
+              </div>
+            </div>
+          </div>,
           document.body
         )}
     </>

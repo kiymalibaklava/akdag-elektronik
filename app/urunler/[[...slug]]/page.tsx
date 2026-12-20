@@ -21,7 +21,8 @@ import {
 } from '@/lib/categories'
 import { getActiveBanners } from '@/lib/banner-service'
 import { PUBLIC_PRODUCT_FIELDS } from '@/lib/product-queries'
-import { dovizToTL, type KurData } from '@/lib/kur'
+import { dovizToTL } from '@/lib/kur'
+import { getLiveKurServer } from '@/lib/kur-server'
 import { getSiteUrl } from '@/lib/site-url'
 import { buildCanonicalUrl } from '@/lib/seo-utils'
 
@@ -38,25 +39,6 @@ function normalizeBrandName(m?: string): string {
   }
   if (upper === 'MACHTIG' || upper === 'MACKTIG') return 'MACHTİG'
   return trimmed
-}
-
-async function getServerKur(): Promise<KurData> {
-  try {
-    const res = await fetch('https://open.er-api.com/v6/latest/USD', { next: { revalidate: 3600 } })
-    if (res.ok) {
-      const json = await res.json()
-      const usdTry = Number(json?.rates?.TRY)
-      const usdEur = Number(json?.rates?.EUR)
-      if (usdTry > 0 && usdEur > 0) {
-        return {
-          USD: usdTry,
-          EUR: usdTry / usdEur,
-          guncelleme: json?.time_last_update_utc || null,
-        }
-      }
-    }
-  } catch {}
-  return { USD: 48.4, EUR: 56.2, guncelleme: null, fallback: true }
 }
 
 function getCategoryPathBreadcrumbs(slugArray: string[], marka?: string) {
@@ -146,7 +128,7 @@ const getCachedProducts = unstable_cache(
       q = q.ilike('kullanim_alani', filters.kullanim.trim())
     }
 
-    const [{ data: rows, error }, kur] = await Promise.all([q.limit(2000), getServerKur()])
+    const [{ data: rows, error }, kur] = await Promise.all([q.limit(2000), getLiveKurServer()])
     if (error || !rows) {
       return { data: [], count: 0 }
     }

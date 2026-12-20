@@ -5,13 +5,13 @@ import { ProductCard } from '@/components/ProductGrid'
 import { getKurClient } from '@/lib/kur-client'
 import { createClient } from '@/lib/supabase'
 import { getBayiStatus } from '@/lib/bayi-client'
-import type { KurData } from '@/lib/kur'
+import { DEFAULT_KUR, type KurData } from '@/lib/kur'
 
 export default function FeaturedCarousel({ products }: { products: any[] }) {
-  const [kur, setKur] = useState<KurData>({ USD: 32.5, EUR: 35.2, guncelleme: null })
+  const [kur, setKur] = useState<KurData>(DEFAULT_KUR)
   const [isBayiAuth, setIsBayiAuth] = useState(false)
   const [showPrice, setShowPrice] = useState(false)
-  const [dealerPrices, setDealerPrices] = useState<Record<string, { bayi_fiyati: number; bayi_para_birimi: string }>>({})
+  const [dealerPrices, setDealerPrices] = useState<Record<string, { bayi_fiyati: number; bayi_para_birimi?: string }>>({})
 
   useEffect(() => {
     // Kur bilgisini al
@@ -34,12 +34,12 @@ export default function FeaturedCarousel({ products }: { products: any[] }) {
               .select('id, bayi_fiyati, bayi_para_birimi')
               .in('id', pIds)
             if (dpList) {
-              const map: Record<string, { bayi_fiyati: number; bayi_para_birimi: string }> = {}
+              const map: Record<string, { bayi_fiyati: number; bayi_para_birimi?: string }> = {}
               for (const item of dpList) {
                 if (item.bayi_fiyati) {
                   map[item.id] = {
                     bayi_fiyati: item.bayi_fiyati,
-                    bayi_para_birimi: item.bayi_para_birimi || 'TRY'
+                    bayi_para_birimi: item.bayi_para_birimi || undefined
                   }
                 }
               }

@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { dovizToTL, formatFiyat, type KurData } from '@/lib/kur'
+import { DEFAULT_KUR, dovizToTL, formatFiyat, normalizeParaBirimi, type KurData } from '@/lib/kur'
 import { getKurClient } from '@/lib/kur-client'
 import { Clock, MessageCircle } from 'lucide-react'
 import { createClient } from '@/lib/supabase'
@@ -21,11 +21,11 @@ interface Props {
 export default function UrunFiyatGosterge({
   urunId, fiyat, bayiFiyati, paraBirimi, bayiParaBirimi, fiyatGuncelleme, isBayi = false, urunAdi = ''
 }: Props) {
-  const [kur, setKur] = useState<KurData>({ USD: 32.5, EUR: 35.2, guncelleme: null })
+  const [kur, setKur] = useState<KurData>(DEFAULT_KUR)
   const [isBayiAuth, setIsBayiAuth] = useState(isBayi)
   const [authChecked, setAuthChecked] = useState(false)
   const [liveBayiFiyati, setLiveBayiFiyati] = useState<number | undefined>(bayiFiyati)
-  const [liveBayiPb, setLiveBayiPb] = useState<string>(bayiParaBirimi || paraBirimi || 'TRY')
+  const [liveBayiPb, setLiveBayiPb] = useState<string | undefined>(bayiParaBirimi)
 
   useEffect(() => {
     getKurClient().then(setKur).catch(() => {})
@@ -56,10 +56,11 @@ export default function UrunFiyatGosterge({
 
   if (!fiyat) return null
 
+  const normalizedPb = normalizeParaBirimi(paraBirimi, 'TRY')
   const effectiveBayiFiyati = liveBayiFiyati ?? bayiFiyati
-  const effectiveBayiPb = liveBayiPb || bayiParaBirimi || 'TRY'
+  const effectiveBayiPb = normalizeParaBirimi(liveBayiPb || bayiParaBirimi, normalizedPb)
 
-  const fiyatTL = dovizToTL(fiyat, paraBirimi, kur)
+  const fiyatTL = dovizToTL(fiyat, normalizedPb, kur)
   const bayiFiyatTL = effectiveBayiFiyati ? dovizToTL(effectiveBayiFiyati, effectiveBayiPb, kur) : null
   const gosterBayiFiyat = activeIsBayi && bayiFiyatTL && bayiFiyatTL < fiyatTL
 
@@ -95,7 +96,7 @@ export default function UrunFiyatGosterge({
           {/* Üstü çizili normal fiyat */}
           <div className="flex items-center gap-2">
             <span className="font-body text-white/30 text-lg line-through">
-              {formatFiyat(fiyat, paraBirimi)}
+              {formatFiyat(fiyat, normalizedPb)}
             </span>
             <span className="font-display font-black text-xs bg-brand-red/10 text-brand-red px-2 py-0.5">
               %{indirimYuzde} BAYİ İNDİRİMİ
@@ -116,9 +117,9 @@ export default function UrunFiyatGosterge({
       ) : (
         <>
           <div className="font-display font-black text-4xl text-white">
-            {formatFiyat(fiyat, paraBirimi)}
+            {formatFiyat(fiyat, normalizedPb)}
           </div>
-          {paraBirimi !== 'TRY' && (
+          {normalizedPb !== 'TRY' && (
             <div className="font-body text-white/40 text-sm">
               ≈ <span className="font-semibold">{fiyatTL.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} ₺</span>
               <span className="text-white/20 text-xs ml-1">(güncel kur ile)</span>
@@ -133,10 +134,10 @@ export default function UrunFiyatGosterge({
       </div>
 
       {/* Kur notu */}
-      {paraBirimi !== 'TRY' && (
+      {normalizedPb !== 'TRY' && (
         <div className="inline-flex items-center gap-1.5 bg-white/3 border border-white/8 px-3 py-1.5 text-xs font-body text-white/30">
           <Clock size={11} className="text-brand-red/50" />
-          Ödeme TL olarak yapılır • Kur: 1 {paraBirimi === 'USD' ? '$' : '€'} = {(paraBirimi === 'USD' ? kur.USD : kur.EUR).toFixed(2)} ₺
+          Ödeme TL olarak yapılır • Kur: 1 {normalizedPb === 'USD' ? '$' : '€'} = {(normalizedPb === 'USD' ? kur.USD : kur.EUR).toFixed(2)} ₺
         </div>
       )}
 

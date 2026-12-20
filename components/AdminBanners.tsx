@@ -89,6 +89,14 @@ export default function AdminBanners({ supabase }: { supabase: any }) {
   const [croppedAreaPixels, setCroppedAreaPixels] = useState(null)
   const [activeCropImage, setActiveCropImage] = useState<string | null>(null)
 
+  const revalidateBanners = () => {
+    fetch('/api/revalidate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: '/' }),
+    }).catch(() => {})
+  }
+
   const loadData = useCallback(async () => {
     setLoading(true)
 
@@ -199,6 +207,7 @@ export default function AdminBanners({ supabase }: { supabase: any }) {
       if (error) throw error
 
       alert('Kampanya banner başarıyla eklendi!')
+      revalidateBanners()
       setShowForm(false)
       resetForm()
       loadData()
@@ -290,6 +299,7 @@ export default function AdminBanners({ supabase }: { supabase: any }) {
       if (error) throw error
 
       alert('Banner başarıyla güncellendi!')
+      revalidateBanners()
       setEditingBanner(null)
       loadData()
     } catch (err: any) {
@@ -317,6 +327,7 @@ export default function AdminBanners({ supabase }: { supabase: any }) {
       .eq('id', banner.id)
 
     if (!error) {
+      revalidateBanners()
       setBanners(banners.map((b) => (b.id === banner.id ? { ...b, is_active: !banner.is_active } : b)))
     }
   }
@@ -329,6 +340,7 @@ export default function AdminBanners({ supabase }: { supabase: any }) {
       .eq('id', banner.id)
 
     if (!error) {
+      revalidateBanners()
       loadData()
     }
   }
@@ -339,6 +351,7 @@ export default function AdminBanners({ supabase }: { supabase: any }) {
     const { error } = await supabase.from('store_banners').delete().eq('id', id)
 
     if (!error) {
+      revalidateBanners()
       setBanners(banners.filter((b) => b.id !== id))
     }
   }

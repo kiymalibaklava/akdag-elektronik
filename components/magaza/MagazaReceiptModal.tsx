@@ -53,6 +53,9 @@ export default function MagazaReceiptModal({ sale, sescimOrtakSayisi = 0, onClos
     const printWin = window.open('', '_blank', isThermal ? 'width=380,height=680' : 'width=840,height=920')
     if (!printWin) return
 
+    const logoUrl = `${window.location.origin}/logo.png`
+    const printScript = `<script>(function(){var imgs=Array.prototype.slice.call(document.images);var done=false;function go(){if(done)return;done=true;setTimeout(function(){window.print();setTimeout(function(){window.close();},300);},120);}if(!imgs.length){window.onload=go;return;}var pending=0;imgs.forEach(function(img){if(img.complete)return;pending++;function dec(){pending--;if(pending<=0)go();}img.addEventListener('load',dec);img.addEventListener('error',dec);});if(pending===0){window.onload=go;}else{setTimeout(go,2000);}})();</script>`
+
     const dateStr = new Date(sale.created_at).toLocaleString('tr-TR')
     const paymentLines =
       Array.isArray(sale.odeme_detay) && sale.odeme_detay.length > 0
@@ -101,8 +104,8 @@ export default function MagazaReceiptModal({ sale, sescimOrtakSayisi = 0, onClos
           .total { font-size: 11.5pt; font-weight: 800; }
         </style></head><body>
         <div class="center">
-          <div style="font-size:12pt;font-weight:900;letter-spacing:0.5px;">AKDAĞ ELEKTRONİK</div>
-          <div style="font-size:7.5pt;">Ses &amp; Işık Sistemleri • Sescim.com</div>
+          <img src="${escapeHtml(logoUrl)}" alt="Akdağ Elektronik" style="height:40px;width:auto;object-fit:contain;margin:0 auto 4px;display:block;" />
+          <div style="font-size:7.5pt;font-weight:700;">Profesyonel Ses, Işık &amp; Görüntü Sistemleri</div>
           <div style="font-size:7pt;color:#444;margin-top:2px;">Cumhuriyet Mh. Sur Cd. No:17/A Melikgazi / KAYSERİ</div>
           <div style="font-size:7.5pt;font-weight:700;">Tel: 0850 305 38 70</div>
         </div>
@@ -130,24 +133,27 @@ export default function MagazaReceiptModal({ sale, sescimOrtakSayisi = 0, onClos
           Orijinal Distribütör Garantili Ürünler.<br/>
           Bizi tercih ettiğiniz için teşekkürler!
         </div>
-        <script>window.onload=function(){window.print();setTimeout(function(){window.close();},300);};</script>
+        ${printScript}
         </body></html>`
       : `<!doctype html><html lang="tr"><head><meta charset="utf-8" /><title>Satış Bilgi Fişi ${escapeHtml(sale.satis_no)}</title>
         <style>
           @page { size: A4; margin: 14mm; }
           * { box-sizing: border-box; font-family: Arial, sans-serif; }
           body { margin: 0; color: #0f172a; background: #fff; font-size: 11px; }
-          .header { display: flex; justify-content: space-between; border-bottom: 2px solid #111; padding-bottom: 14px; margin-bottom: 18px; }
+          .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #DA291C; padding-bottom: 14px; margin-bottom: 18px; }
           table { width: 100%; border-collapse: collapse; margin-top: 12px; }
           th { background: #f1f5f9; text-align: left; padding: 8px 6px; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid #cbd5e1; }
           .totals { width: 280px; margin-left: auto; margin-top: 16px; }
           .trow { display: flex; justify-content: space-between; padding: 4px 0; }
         </style></head><body>
         <div class="header">
-          <div>
-            <div style="font-size:22px;font-weight:900;letter-spacing:-0.5px;">AKDAĞ <span style="color:#DA291C;">ELEKTRONİK</span></div>
-            <div style="font-size:10px;color:#475569;margin-top:3px;">Mustafa Akdağ — Profesyonel Ses &amp; Işık Sistemleri</div>
-            <div style="font-size:10px;color:#64748b;">Cumhuriyet Mah. Sur Cad. No:17/A Melikgazi / KAYSERİ • Tel: 0850 305 38 70</div>
+          <div style="display:flex;align-items:center;gap:14px;">
+            <img src="${escapeHtml(logoUrl)}" alt="Akdağ Elektronik" style="height:56px;width:auto;object-fit:contain;display:block;" />
+            <div>
+              <div style="font-size:10.5px;color:#334155;font-weight:700;">Profesyonel Ses, Işık &amp; Görüntü Sistemleri</div>
+              <div style="font-size:9.5px;color:#64748b;margin-top:2px;">Cumhuriyet Mah. Sur Cad. No:17/A Melikgazi / KAYSERİ</div>
+              <div style="font-size:9.5px;color:#475569;font-weight:700;">Tel: 0850 305 38 70 • akdagelektronik.com</div>
+            </div>
           </div>
           <div style="text-align:right;">
             <div style="background:#0f172a;color:#fff;padding:4px 10px;font-weight:800;font-size:10px;display:inline-block;border-radius:4px;">MAĞAZA SATIŞ BİLGİ FİŞİ</div>
@@ -182,9 +188,9 @@ export default function MagazaReceiptModal({ sale, sescimOrtakSayisi = 0, onClos
         </div>
         ${sale.notlar ? `<div style="margin-top:16px;padding:10px;background:#f8fafc;border-left:3px solid #DA291C;font-size:10.5px;"><strong>Not:</strong> ${escapeHtml(sale.notlar)}</div>` : ''}
         <div style="margin-top:28px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:9.5px;color:#64748b;text-align:center;">
-          Bu belge satış bilgi ve teslim fişidir, mali fatura yerine geçmez. Tüm ürünler orijinal distribütör garantilidir. • akdagelektronik.com | sescim.com
+          Bu belge satış bilgi ve teslim fişidir, mali fatura yerine geçmez. Tüm ürünler orijinal distribütör garantilidir. • akdagelektronik.com
         </div>
-        <script>window.onload=function(){window.print();setTimeout(function(){window.close();},300);};</script>
+        ${printScript}
         </body></html>`
 
     printWin.document.write(html)

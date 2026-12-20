@@ -1,0 +1,8 @@
+scripts/
+*.sql
+*.log
+*.odg
+build_log.txt
+tsconfig.tsbuildinfo
+coverage/
+.vscode/

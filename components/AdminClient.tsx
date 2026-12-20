@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef } from 'react'
 import { createClient } from '@/lib/supabase'
-import { LogOut, Package, Users, FileText, ShoppingBag, LayoutDashboard, Layers, Database, Mail, Hammer, Tablet } from 'lucide-react'
+import { LogOut, Package, Users, FileText, ShoppingBag, LayoutDashboard, Layers, Database, Mail, Hammer, Tablet, Wallet } from 'lucide-react'
 import Link from 'next/link'
 import dynamic from 'next/dynamic'
 
@@ -202,7 +202,14 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
             <h1 className="font-display font-black text-4xl uppercase text-white">ADMİN PANELİ</h1>
             <p className="font-body text-white/30 text-sm mt-1">{user.email}</p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap justify-end">
+            <Link
+              href="/admin/cari"
+              className="flex items-center gap-2 px-4 py-2.5 bg-[#181818] hover:bg-white/10 border border-white/15 text-white font-display font-bold text-xs tracking-widest uppercase transition-colors"
+            >
+              <Wallet size={15} className="text-brand-red" />
+              Akdağ Cari
+            </Link>
             <Link
               href="/admin/magaza"
               className="flex items-center gap-2 px-4 py-2.5 bg-brand-red hover:bg-brand-red-dark text-white font-display font-bold text-xs tracking-widest uppercase transition-colors shadow-lg shadow-brand-red/20"

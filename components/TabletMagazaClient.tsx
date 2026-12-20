@@ -2,19 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import dynamic from 'next/dynamic'
 import { createClient } from '@/lib/supabase'
 import AdminLoginForm from './AdminLoginForm'
 import BarcodeSvg, { BarcodeLabelModal } from './BarcodeSvg'
-import BarcodeScannerModal from './BarcodeScannerModal'
 import { PwaInstallButton } from './PwaInstallProvider'
-import MagazaReceiptModal from './magaza/MagazaReceiptModal'
-import MagazaProductDetailDrawer from './magaza/MagazaProductDetailDrawer'
-import MagazaBatchCountModal from './magaza/MagazaBatchCountModal'
-import MagazaBulkLabelModal from './magaza/MagazaBulkLabelModal'
-import MagazaZReportModal from './magaza/MagazaZReportModal'
-import MagazaPartialRefundModal from './magaza/MagazaPartialRefundModal'
-import MagazaPinModal from './magaza/MagazaPinModal'
 import {
+  YEAR_END_SAYIM_DRAFT_KEY,
   FIYAT_PROFILI_LABELS,
   KAYNAK_LABELS,
   ODEME_LABELS,
@@ -51,6 +45,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ClipboardList,
   Copy,
   CreditCard,
   ExternalLink,
@@ -83,6 +78,16 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
+
+const BarcodeScannerModal = dynamic(() => import('./BarcodeScannerModal'), { ssr: false })
+const MagazaReceiptModal = dynamic(() => import('./magaza/MagazaReceiptModal'), { ssr: false })
+const MagazaProductDetailDrawer = dynamic(() => import('./magaza/MagazaProductDetailDrawer'), { ssr: false })
+const MagazaBatchCountModal = dynamic(() => import('./magaza/MagazaBatchCountModal'), { ssr: false })
+const MagazaYearEndCountModal = dynamic(() => import('./magaza/MagazaYearEndCountModal'), { ssr: false })
+const MagazaBulkLabelModal = dynamic(() => import('./magaza/MagazaBulkLabelModal'), { ssr: false })
+const MagazaZReportModal = dynamic(() => import('./magaza/MagazaZReportModal'), { ssr: false })
+const MagazaPartialRefundModal = dynamic(() => import('./magaza/MagazaPartialRefundModal'), { ssr: false })
+const MagazaPinModal = dynamic(() => import('./magaza/MagazaPinModal'), { ssr: false })
 
 type Tab = 'sorgu' | 'pos' | 'barkod' | 'gecmis'
 type StokFilter = '' | 'stokta' | 'kritik' | 'tukendi'
@@ -130,6 +135,7 @@ export default function TabletMagazaClient() {
   } | null>(null)
   const [loadingProducts, setLoadingProducts] = useState(false)
   const [kurlar, setKurlar] = useState({ usd: 48.4, eur: 56.2 })
+  const [sescimEnabled, setSescimEnabled] = useState(false)
   const [migrationRequired, setMigrationRequired] = useState(false)
   const [v2MigrationMissing, setV2MigrationMissing] = useState(false)
 
@@ -138,6 +144,25 @@ export default function TabletMagazaClient() {
   const [scannerTarget, setScannerTarget] = useState<'global' | 'assign' | null>(null)
   const [labelProduct, setLabelProduct] = useState<MagazaProduct | null>(null)
   const [batchModalMode, setBatchModalMode] = useState<'mal_kabul' | 'sayim' | null>(null)
+  const [showYearEndCount, setShowYearEndCount] = useState(false)
+  const [yearEndDraftCount, setYearEndDraftCount] = useState(0)
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(YEAR_END_SAYIM_DRAFT_KEY)
+      if (!raw) {
+        setYearEndDraftCount(0)
+        return
+      }
+      const parsed = JSON.parse(raw)
+      const cnt = parsed?.countedMap && typeof parsed.countedMap === 'object'
+        ? Object.keys(parsed.countedMap).length
+        : 0
+      setYearEndDraftCount(cnt)
+    } catch {
+      setYearEndDraftCount(0)
+    }
+  }, [showYearEndCount])
 
   // Etiket Kuyruğu & Toplu Barkod Seçimi
   const [labelQueue, setLabelQueue] = useState<LabelQueueItem[]>([])
@@ -174,6 +199,24 @@ export default function TabletMagazaClient() {
     havale: '',
     cari: '',
   })
+  const [posCariSirket, setPosCariSirket] = useState<'22' | 'AKDAGR'>('22')
+  const [selectedPosCari, setSelectedPosCari] = useState<{
+    cari_kodu: string
+    unvan: string
+    aktif_bakiye: number
+    cep_telefonu?: string | null
+    telefon1?: string | null
+  } | null>(null)
+  const [posCariQuery, setPosCariQuery] = useState('')
+  const [posCariResults, setPosCariResults] = useState<
+    Array<{
+      cari_kodu: string
+      unvan: string
+      aktif_bakiye: number
+      cep_telefonu?: string | null
+      telefon1?: string | null
+    }>
+  >([])
   const [nakitAlinan, setNakitAlinan] = useState('')
   const [musteriAdi, setMusteriAdi] = useState('')
   const [musteriTelefon, setMusteriTelefon] = useState('')
@@ -372,6 +415,9 @@ export default function TabletMagazaClient() {
             usd: Number(data.kur.USD) || 48.4,
             eur: Number(data.kur.EUR) || 56.2,
           })
+        }
+        if (typeof data.sescimEnabled === 'boolean') {
+          setSescimEnabled(data.sescimEnabled)
         }
         if (data.migrationRequired) setMigrationRequired(true)
       } catch {
@@ -691,7 +737,7 @@ export default function TabletMagazaClient() {
 
   // Global USB/Bluetooth HID El Barkod Okuyucu Dinleyicisi
   useEffect(() => {
-    if (!user || batchModalMode) return
+    if (!user || batchModalMode || showYearEndCount) return
     let buffer = ''
     let lastTime = 0
 
@@ -730,7 +776,7 @@ export default function TabletMagazaClient() {
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [user, batchModalMode, handleBarcodeScanned])
+  }, [user, batchModalMode, showYearEndCount, handleBarcodeScanned])
 
   // Hızlı stok artır/azalt/sayım
   const handleQuickStock = async (
@@ -930,6 +976,25 @@ export default function TabletMagazaClient() {
     [posTotals.genelToplam]
   )
 
+  // POS Akdağ Cari Arama (Veresiye / Parçalı Cari ödemesi için)
+  useEffect(() => {
+    const needsCari = odemeTipi === 'cari' || (odemeTipi === 'karma' && Number(splitPayments.cari) > 0)
+    if (!needsCari || posCariQuery.trim().length < 2) {
+      setPosCariResults([])
+      return
+    }
+    const t = setTimeout(async () => {
+      try {
+        const res = await authFetch(
+          `/api/admin/cari?sirket=${encodeURIComponent(posCariSirket)}&durum=hepsi&q=${encodeURIComponent(posCariQuery.trim())}&pageSize=8`
+        )
+        const json = await res.json()
+        if (res.ok) setPosCariResults(json.items || [])
+      } catch {}
+    }, 240)
+    return () => clearTimeout(t)
+  }, [odemeTipi, splitPayments.cari, posCariQuery, posCariSirket, authFetch])
+
   // Satışı Tamamla
   const handleCompleteSale = async () => {
     if (cart.length === 0) return
@@ -960,6 +1025,8 @@ export default function TabletMagazaClient() {
         }
       })
 
+      const hasCariPayment =
+        odemeTipi === 'cari' || (odemeTipi === 'karma' && Number(splitPayments.cari) > 0)
       const res = await authFetch('/api/admin/magaza/satis', {
         method: 'POST',
         body: JSON.stringify({
@@ -968,9 +1035,15 @@ export default function TabletMagazaClient() {
           odeme_detay: odemeTipi === 'karma' ? splitValidation.cleanParts : undefined,
           nakit_alinan: cashDueAmount > 0 && nakitAlinan ? Number(nakitAlinan) : null,
           iskonto: posTotals.genelIskonto,
-          musteri_adi: musteriAdi.trim() || selectedBayi?.firma_adi || undefined,
-          musteri_telefon: musteriTelefon.trim() || selectedBayi?.telefon || undefined,
+          musteri_adi: musteriAdi.trim() || (hasCariPayment ? selectedPosCari?.unvan : undefined) || selectedBayi?.firma_adi || undefined,
+          musteri_telefon:
+            musteriTelefon.trim() ||
+            (hasCariPayment ? selectedPosCari?.cep_telefonu || selectedPosCari?.telefon1 : undefined) ||
+            selectedBayi?.telefon ||
+            undefined,
           bayi_id: selectedBayi?.id || null,
+          cari_kodu: hasCariPayment && selectedPosCari ? selectedPosCari.cari_kodu : undefined,
+          cari_sirket_kodu: hasCariPayment && selectedPosCari ? posCariSirket : undefined,
           fiyat_profili: fiyatProfili,
           notlar: satisNotu.trim() || undefined,
         }),
@@ -999,8 +1072,16 @@ export default function TabletMagazaClient() {
       setSatisNotu('')
       setNakitAlinan('')
       setSelectedBayi(null)
+      setSelectedPosCari(null)
+      setPosCariQuery('')
+      setPosCariResults([])
       setSplitPayments({ nakit: '', kart_pos: '', havale: '', cari: '' })
-      showToast('success', `Satış tamamlandı: ${data.satis?.satis_no || ''}`)
+      showToast(
+        'success',
+        data.cariSync?.synced
+          ? `Satış tamamlandı: ${data.satis?.satis_no || ''} · "${data.cariSync.cari_unvan}" carisine işlendi`
+          : `Satış tamamlandı: ${data.satis?.satis_no || ''}`
+      )
       fetchProducts(query, false, { includeMeta: true, bayiId: null })
       fetchHistory()
     } catch {
@@ -1169,7 +1250,7 @@ export default function TabletMagazaClient() {
   const hasActiveFilters = Boolean(kategoriFilter || markaFilter || stokFilter)
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white pb-24">
+    <div className="magaza-root min-h-screen bg-[#0A0A0A] text-white pb-24">
       {/* Çevrimdışı Uyarısı */}
       {!isOnline && (
         <div className="bg-amber-600 text-white text-xs font-display font-bold uppercase tracking-wider px-4 py-2 flex items-center justify-center gap-2">
@@ -1624,7 +1705,7 @@ export default function TabletMagazaClient() {
                               RAF: {p.raf_kodu}
                             </span>
                           )}
-                          {!musteriModu && (
+                          {!musteriModu && sescimEnabled && (
                             <span
                               className={`px-1.5 py-0.5 rounded border font-semibold ${
                                 sescimMode === 'ozel'
@@ -1641,52 +1722,68 @@ export default function TabletMagazaClient() {
                       </div>
                     </div>
 
-                    {/* Fiyat Kutusu: Liste + Bayi + Sescim.com */}
+                    {/* Fiyat Kutusu: Liste + Bayi (+ opsiyonel Sescim) */}
                     <div
                       onClick={() => setDetailProduct(p)}
-                      className="bg-[#181818] border border-white/10 rounded-lg px-3.5 py-2.5 flex items-end justify-between gap-2 cursor-pointer"
+                      className="bg-[#181818] border border-white/10 rounded-lg px-3.5 py-2.5 space-y-2 cursor-pointer"
                     >
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wider text-white/50 font-semibold">
-                          Liste Fiyatı
-                        </div>
-                        <div className="font-display font-black text-xl text-white">
-                          {p.liste_fiyat_tl ? formatTl(p.liste_fiyat_tl) : 'Fiyat Sorunuz'}
-                        </div>
-                        {p.para_birimi !== 'TRY' && p.fiyat ? (
-                          <div className="text-[11px] font-mono text-white/50">
-                            {p.fiyat} {p.para_birimi}
+                      <div className="flex items-end justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wider text-white/50 font-semibold">
+                            Liste Fiyatı
                           </div>
-                        ) : null}
+                          <div className="font-display font-black text-xl text-white">
+                            {p.liste_fiyat_tl ? formatTl(p.liste_fiyat_tl) : 'Fiyat Sorunuz'}
+                          </div>
+                          {p.para_birimi !== 'TRY' && p.fiyat ? (
+                            <div className="text-[11px] font-mono text-white/50">
+                              {p.fiyat} {p.para_birimi}
+                            </div>
+                          ) : null}
+                        </div>
+
+                        {!musteriModu ? (
+                          <div className="flex flex-col items-end gap-1 text-right">
+                            {p.bayi_fiyat_tl && p.bayi_fiyat_tl > 0 ? (
+                              <div>
+                                <div>
+                                  <span className="text-[9px] uppercase tracking-wider text-amber-500 font-bold mr-1.5">
+                                    Bayi:
+                                  </span>
+                                  <span className="font-mono font-bold text-sm text-amber-500">
+                                    {formatTl(p.bayi_fiyat_tl)}
+                                  </span>
+                                </div>
+                                {p.bayi_fiyati && p.bayi_para_birimi && p.bayi_para_birimi !== 'TRY' ? (
+                                  <div className="text-[10px] font-mono text-amber-400/75">
+                                    {p.bayi_fiyati} {p.bayi_para_birimi}
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : null}
+                            {sescimEnabled && p.sescim?.sescim_fiyat_tl && p.sescim.sescim_fiyat_tl > 0 ? (
+                              <div>
+                                <span className="text-[9px] uppercase tracking-wider text-emerald-500 font-bold mr-1.5">
+                                  Sescim:
+                                </span>
+                                <span className="font-mono font-bold text-xs text-emerald-500">
+                                  {formatTl(p.sescim.sescim_fiyat_tl)}
+                                </span>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-brand-red font-display font-bold uppercase flex items-center gap-1">
+                            <Eye className="w-3.5 h-3.5" /> İncele
+                          </span>
+                        )}
                       </div>
 
-                      {!musteriModu ? (
-                        <div className="flex flex-col items-end gap-1 text-right">
-                          {p.bayi_fiyat_tl && p.bayi_fiyat_tl > 0 ? (
-                            <div>
-                              <span className="text-[9px] uppercase tracking-wider text-amber-500 font-bold mr-1.5">
-                                Bayi:
-                              </span>
-                              <span className="font-mono font-bold text-sm text-amber-500">
-                                {formatTl(p.bayi_fiyat_tl)}
-                              </span>
-                            </div>
-                          ) : null}
-                          {p.sescim?.sescim_fiyat_tl && p.sescim.sescim_fiyat_tl > 0 ? (
-                            <div>
-                              <span className="text-[9px] uppercase tracking-wider text-emerald-500 font-bold mr-1.5">
-                                Sescim:
-                              </span>
-                              <span className="font-mono font-bold text-xs text-emerald-500">
-                                {formatTl(p.sescim.sescim_fiyat_tl)}
-                              </span>
-                            </div>
-                          ) : null}
+                      {!musteriModu && p.price_warning && (
+                        <div className="flex items-center gap-1.5 rounded bg-amber-500/15 border border-amber-500/35 px-2 py-1 text-[10px] text-amber-400 font-semibold">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{p.price_warning}</span>
                         </div>
-                      ) : (
-                        <span className="text-[11px] text-brand-red font-display font-bold uppercase flex items-center gap-1">
-                          <Eye className="w-3.5 h-3.5" /> İncele
-                        </span>
                       )}
                     </div>
 
@@ -1936,9 +2033,9 @@ export default function TabletMagazaClient() {
                     </div>
                   </div>
 
-                  {/* Fiyat Profili Seçici (Liste / Bayi / Sescim) */}
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['liste', 'bayi', 'sescim'] as FiyatProfili[]).map((prof) => (
+                  {/* Fiyat Profili Seçici (Liste / Bayi [+ opsiyonel Sescim]) */}
+                  <div className={`grid gap-1.5 ${sescimEnabled ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                    {(sescimEnabled ? (['liste', 'bayi', 'sescim'] as FiyatProfili[]) : (['liste', 'bayi'] as FiyatProfili[])).map((prof) => (
                       <button
                         key={prof}
                         type="button"
@@ -2235,6 +2332,80 @@ export default function TabletMagazaClient() {
                       </div>
                     )}
 
+                    {/* Akdağ Cari (/admin/cari) Veresiye Bağlantısı */}
+                    {(odemeTipi === 'cari' || (odemeTipi === 'karma' && Number(splitPayments.cari) > 0)) && (
+                      <div className="bg-[#181818] border border-sky-500/35 rounded-xl p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-display font-bold uppercase text-sky-400">
+                            Akdağ Cari Hesabı Bağla
+                          </span>
+                          <select
+                            value={posCariSirket}
+                            onChange={(e) => {
+                              setPosCariSirket(e.target.value as '22' | 'AKDAGR')
+                              setSelectedPosCari(null)
+                              setPosCariResults([])
+                            }}
+                            className="bg-[#141414] border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-white/80"
+                          >
+                            <option value="22">Akdağ Elektronik</option>
+                            <option value="AKDAGR">Akdağ Resmi</option>
+                          </select>
+                        </div>
+                        {selectedPosCari ? (
+                          <div className="flex items-center justify-between gap-2 bg-[#141414] border border-emerald-500/30 rounded-lg px-2.5 py-1.5 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-white truncate">{selectedPosCari.unvan}</div>
+                              <div className="text-[10px] font-mono text-white/50">
+                                {selectedPosCari.cari_kodu} · Bakiye: {formatTl(selectedPosCari.aktif_bakiye)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPosCari(null)}
+                              className="text-white/40 hover:text-white text-[10px] px-1.5 py-0.5 rounded bg-white/5"
+                            >
+                              Değiştir
+                            </button>
+                          </div>
+                        ) : (
+                          <div>
+                            <input
+                              type="text"
+                              value={posCariQuery}
+                              onChange={(e) => setPosCariQuery(e.target.value)}
+                              placeholder="Cari firma adı veya kodu ara (opsiyonel)..."
+                              className="input-dark rounded-lg px-2.5 py-1.5 text-xs"
+                            />
+                            {posCariResults.length > 0 && (
+                              <div className="mt-1 max-h-32 overflow-y-auto rounded-lg border border-white/10 bg-[#141414] divide-y divide-white/5">
+                                {posCariResults.map((c) => (
+                                  <button
+                                    key={c.cari_kodu}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedPosCari(c)
+                                      if (!musteriAdi.trim()) setMusteriAdi(c.unvan)
+                                      const tel = c.cep_telefonu || c.telefon1 || ''
+                                      if (!musteriTelefon.trim() && tel) setMusteriTelefon(tel)
+                                      setPosCariQuery('')
+                                      setPosCariResults([])
+                                    }}
+                                    className="w-full text-left px-2.5 py-1.5 hover:bg-white/10 text-xs"
+                                  >
+                                    <div className="font-semibold text-white truncate">{c.unvan}</div>
+                                    <div className="text-[10px] font-mono text-white/45">
+                                      {c.cari_kodu} · {formatTl(c.aktif_bakiye)}
+                                    </div>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Nakit Para Üstü Hesaplayıcı */}
                     {cashDueAmount > 0 && (
                       <div className="bg-[#181818] border border-white/10 rounded-xl p-2.5 space-y-2">
@@ -2411,6 +2582,19 @@ export default function TabletMagazaClient() {
             {/* Depo Hızlı Aksiyon Barı */}
             <div className="bg-[#141414] border border-white/10 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5 shadow-sm">
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowYearEndCount(true)}
+                  className="px-4 py-2.5 rounded-lg bg-brand-red hover:bg-brand-red-dark text-white text-xs font-display font-black uppercase tracking-wider flex items-center gap-2 shadow-sm"
+                >
+                  <ClipboardList className="w-4 h-4" />
+                  Yıl Sonu Sayım Merkezi
+                  {yearEndDraftCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-black/30 text-white text-[10px] font-mono">
+                      Taslak: {yearEndDraftCount}
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => setBatchModalMode('mal_kabul')}
@@ -3032,6 +3216,7 @@ export default function TabletMagazaClient() {
         <MagazaProductDetailDrawer
           product={detailProduct}
           musteriModu={musteriModu}
+          sescimEnabled={sescimEnabled}
           stockBusy={stockBusyId === detailProduct.id}
           authFetch={authFetch}
           onClose={() => setDetailProduct(null)}
@@ -3305,6 +3490,22 @@ export default function TabletMagazaClient() {
             showToast('success', msg)
             fetchProducts(query, activeTab === 'barkod' ? onlyMissingBarcode : false, { includeMeta: true })
             fetchHistory()
+          }}
+        />
+      )}
+
+      {/* 6B. Yıl Sonu Sayım Merkezi Modalı */}
+      {showYearEndCount && (
+        <MagazaYearEndCountModal
+          soundEnabled={soundEnabled}
+          authFetch={authFetch}
+          onClose={() => setShowYearEndCount(false)}
+          onCompleted={(msg) => {
+            setShowYearEndCount(false)
+            showToast('success', msg)
+            fetchProducts(query, activeTab === 'barkod' ? onlyMissingBarcode : false, { includeMeta: true })
+            fetchHistory()
+            fetchCriticalStock()
           }}
         />
       )}

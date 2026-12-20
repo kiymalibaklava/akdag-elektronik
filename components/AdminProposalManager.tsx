@@ -1,10 +1,11 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { createClient } from '@/lib/supabase'
 import { getKurClient } from '@/lib/kur-client'
-import { Search, Plus, Trash2, FileText, User, Calendar, Info, RefreshCw, Printer, Download, Link } from 'lucide-react'
+import { Search, Plus, Trash2, FileText, User, Calendar, Info, RefreshCw, Printer, Download, Link, ArrowUpRight, CheckCircle2, Building2 } from 'lucide-react'
 import { LIGHT_PRODUCT_FIELDS } from '@/lib/product-queries'
+import CariQuoteTransferModal from '@/components/cari/CariQuoteTransferModal'
 
 interface ProposalItem {
   id: string
@@ -86,6 +87,27 @@ export default function AdminProposalManager() {
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('')
   const [copied, setCopied] = useState(false)
 
+  // Cari Entegrasyonu (Müşteri seçici & Cariye Aktar + Stok Düşümü)
+  const [cariSuggestions, setCariSuggestions] = useState<Array<{ cari_kodu: string; unvan: string; il: string | null }>>([])
+  const [showCariSuggestions, setShowCariSuggestions] = useState(false)
+  const [transferTeklifId, setTransferTeklifId] = useState<string | null>(null)
+  const [currentCariAktarim, setCurrentCariAktarim] = useState<{ cari_unvan?: string; cari_kodu?: string } | null>(null)
+
+  const supabase = useRef(createClient()).current
+
+  const authFetch = useCallback(async (url: string, init?: RequestInit) => {
+    const { data: { session } } = await supabase.auth.getSession()
+    const token = session?.access_token
+    return fetch(url, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers || {}),
+      },
+    })
+  }, [supabase])
+
   const handleCopyLink = (id: string) => {
     const link = `${window.location.origin}/teklif/${id}`
     navigator.clipboard.writeText(link)
@@ -98,8 +120,6 @@ export default function AdminProposalManager() {
     const text = `Sayın *${musteri || 'Müşterimiz'}*,\n\nAkdağ Elektronik tarafından hazırlanan fiyat teklifiniz hazır. Teklifinizi incelemek için aşağıdaki bağlantıya tıklayabilirsiniz:\n\n🔗 ${link}`
     return `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`
   }
-
-  const supabase = useRef(createClient()).current
 
   useEffect(() => {
     fetchKur()
@@ -125,6 +145,33 @@ export default function AdminProposalManager() {
     }
     runSearch()
   }, [debouncedSearchQuery])
+
+  // Kayıtlı Cariden Hızlı Seçim (cari tabloları yoksa sessizce boş kalır)
+  useEffect(() => {
+    if (!showCariSuggestions || customerName.trim().length < 2) {
+      setCariSuggestions([])
+      return
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await authFetch(
+          `/api/admin/cari?sirket=22&durum=hepsi&page=1&pageSize=6&q=${encodeURIComponent(customerName.trim())}`
+        )
+        if (!res.ok) return
+        const json = await res.json()
+        if (json.migrationRequired) {
+          setCariSuggestions([])
+          return
+        }
+        setCariSuggestions((json.items || []).map((c: any) => ({
+          cari_kodu: c.cari_kodu,
+          unvan: c.unvan,
+          il: c.il || null,
+        })))
+      } catch {}
+    }, 280)
+    return () => clearTimeout(timer)
+  }, [customerName, showCariSuggestions])
 
   const fetchKur = async () => {
     try {
@@ -226,6 +273,9 @@ export default function AdminProposalManager() {
       alert(isNewVersion ? 'Yeni versiyon kaydedildi.' : currentProposalId ? 'Teklif güncellendi.' : 'Teklif kaydedildi.')
       
       if (resData.data) {
+        if (isNewVersion || !currentProposalId) {
+          setCurrentCariAktarim(null)
+        }
         setCurrentProposalId(resData.data.id)
         setCurrentProposalNo(resData.data.teklif_no)
       }
@@ -276,6 +326,7 @@ export default function AdminProposalManager() {
     setCustomNote('')
     setCurrentProposalId(null)
     setCurrentProposalNo(null)
+    setCurrentCariAktarim(null)
     fetchKur()
   }
 
@@ -391,9 +442,46 @@ export default function AdminProposalManager() {
           <div className="lg:col-span-2 space-y-6">
             <div className="bg-[#141414] p-8 border border-white/5 rounded-sm">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-1">
-                  <label className="text-[10px] uppercase font-bold text-white/40 ml-1">Müşteri Adı</label>
-                  <input type="text" value={customerName} onChange={e => setCustomerName(e.target.value)} className="w-full bg-white/5 border border-white/10 p-4 text-white outline-none focus:border-brand-red" placeholder="Müşteri Adı"/>
+                <div className="space-y-1 relative">
+                  <label className="text-[10px] uppercase font-bold text-white/40 ml-1 flex items-center justify-between">
+                    <span>Müşteri Adı</span>
+                    <span className="text-[9px] text-sky-400/80 font-normal normal-case">Kayıtlı cariden otomatik önerir</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={customerName}
+                    onFocus={() => setShowCariSuggestions(true)}
+                    onBlur={() => setTimeout(() => setShowCariSuggestions(false), 180)}
+                    onChange={e => {
+                      setCustomerName(e.target.value)
+                      setShowCariSuggestions(true)
+                    }}
+                    className="w-full bg-white/5 border border-white/10 p-4 text-white outline-none focus:border-brand-red"
+                    placeholder="Müşteri Adı"
+                  />
+                  {showCariSuggestions && cariSuggestions.length > 0 && (
+                    <div className="absolute top-full left-0 w-full bg-[#1A1A1A] border border-white/15 z-50 shadow-2xl max-h-52 overflow-y-auto">
+                      {cariSuggestions.map((c) => (
+                        <button
+                          key={c.cari_kodu}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault()
+                            setCustomerName(c.unvan)
+                            setShowCariSuggestions(false)
+                          }}
+                          className="w-full px-3.5 py-2.5 hover:bg-white/10 text-left border-b border-white/5 flex items-center justify-between gap-2"
+                        >
+                          <span className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
+                            <Building2 size={12} className="text-brand-red shrink-0" /> {c.unvan}
+                          </span>
+                          <span className="text-[10px] font-mono text-white/40 shrink-0">
+                            {c.cari_kodu}{c.il ? ` • ${c.il}` : ''}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-1">
                   <label className="text-[10px] uppercase font-bold text-white/40 ml-1">Teklif Tarihi</label>
@@ -523,6 +611,35 @@ export default function AdminProposalManager() {
                 </button>
               )}
 
+              {/* Cari & Stok Aktarımı */}
+              {currentProposalId && (
+                <div className="mt-4 pt-4 border-t border-white/10 space-y-2">
+                  <div className="text-[10px] uppercase font-bold text-white/40 tracking-wider">Cari &amp; Stok Entegrasyonu</div>
+                  {currentCariAktarim ? (
+                    <div className="p-2.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[11px] text-emerald-300 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-semibold truncate">
+                        <CheckCircle2 size={13} className="shrink-0" />
+                        Cariye Aktarıldı: {currentCariAktarim.cari_unvan || currentCariAktarim.cari_kodu}
+                      </span>
+                      <a
+                        href="/admin/cari"
+                        className="text-[10px] text-white hover:underline shrink-0 flex items-center gap-0.5"
+                      >
+                        Aç <ArrowUpRight size={11} />
+                      </a>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setTransferTeklifId(currentProposalId)}
+                      className="w-full bg-emerald-600/20 border border-emerald-500/40 hover:bg-emerald-600/30 text-emerald-300 py-2.5 px-3 text-[10px] uppercase font-bold tracking-wider flex items-center justify-center gap-1.5 transition-all"
+                    >
+                      <Building2 size={13} /> Cariye Aktar &amp; Stoktan Düş
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Paylaşım Bölümü */}
               {currentProposalId && (
                 <div className="mt-4 pt-4 border-t border-white/10 space-y-2">
@@ -639,6 +756,7 @@ export default function AdminProposalManager() {
                       setKur({ USD: p.kur_usd || 33, EUR: p.kur_eur || 36 })
                       setCurrentProposalId(p.id)
                       setCurrentProposalNo(p.teklif_no)
+                      setCurrentCariAktarim(p.cari_aktarim || null)
                       setShowHistory(false)
                     }}
                   >
@@ -653,8 +771,28 @@ export default function AdminProposalManager() {
                         {currentProposalId === p.id && (
                           <span className="bg-white/10 text-white/60 text-[9px] font-bold px-1.5 py-0.5">AÇIK</span>
                         )}
+                        {p.cari_aktarim && (
+                          <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 text-[9px] font-bold px-1.5 py-0.5">
+                            CARİYE AKTARILDI
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-all">
+                        {/* Hızlı Cariye Aktar */}
+                        {!p.cari_aktarim && (
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation()
+                              setShowHistory(false)
+                              setTransferTeklifId(p.id)
+                            }}
+                            className="text-emerald-400/75 hover:text-emerald-300 p-1 transition-colors flex items-center justify-center"
+                            title="Cariye aktar ve stoktan düş"
+                          >
+                            <Building2 size={12} />
+                          </button>
+                        )}
                         {/* Hızlı Link Kopyala */}
                         <button
                           onClick={e => {
@@ -862,6 +1000,21 @@ export default function AdminProposalManager() {
           .no-print, nav, footer, header { display: none !important; }
         }
       `}</style>
+
+      {transferTeklifId && (
+        <CariQuoteTransferModal
+          sirket="22"
+          authFetch={authFetch}
+          fixedTeklifId={transferTeklifId}
+          onClose={() => setTransferTeklifId(null)}
+          onTransferred={(info) => {
+            if (currentProposalId === transferTeklifId) {
+              setCurrentCariAktarim({ cari_kodu: info.cari_kodu, cari_unvan: info.cari_unvan })
+            }
+            loadHistory()
+          }}
+        />
+      )}
     </div>
   )
 }

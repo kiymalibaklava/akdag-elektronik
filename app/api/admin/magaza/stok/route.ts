@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic'
 import {
   applyMasterStockChange,
   createAkdagAdminClient,
+  flushMasterStockRevalidate,
   verifyAdminFromRequest,
   type StockChangeSource,
 } from '@/lib/stock-sync'
@@ -93,18 +94,36 @@ export async function POST(req: NextRequest) {
       if (rawItems.length === 0) {
         return NextResponse.json({ error: 'İşlenecek ürün listesi boş.' }, { status: 400 })
       }
-      if (rawItems.length > 100) {
-        return NextResponse.json({ error: 'Tek seferde en fazla 100 kalem işlenebilir.' }, { status: 400 })
+      if (rawItems.length > 1000) {
+        return NextResponse.json({ error: 'Tek seferde en fazla 1000 kalem işlenebilir.' }, { status: 400 })
       }
 
-      const ids = Array.from(new Set(rawItems.map((i: any) => String(i.urun_id || '')).filter(Boolean)))
-      const { data: currentRows } = await db
-        .from('urunler')
-        .select('id, ad, stok_adedi')
-        .in('id', ids)
+      // Mükerrer urun_id'leri güvenli birleştir (sayim: son değer geçerli, mal_kabul: adetler toplanır)
+      const mergedMap = new Map<string, number>()
+      for (const item of rawItems) {
+        const uid = String(item.urun_id || '').trim()
+        const qty = Math.trunc(Number(item.adet))
+        if (!uid || !Number.isFinite(qty)) continue
+        if (mode === 'mal_kabul') {
+          if (qty <= 0) continue
+          mergedMap.set(uid, (mergedMap.get(uid) || 0) + qty)
+        } else {
+          if (qty < 0) continue
+          mergedMap.set(uid, qty)
+        }
+      }
+
+      const ids = Array.from(mergedMap.keys())
       const currentMap = new Map<string, { ad: string; stok_adedi: number }>()
-      for (const r of currentRows || []) {
-        currentMap.set(r.id, { ad: r.ad, stok_adedi: Number(r.stok_adedi ?? 0) })
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = ids.slice(i, i + 100)
+        const { data: currentRows } = await db
+          .from('urunler')
+          .select('id, ad, stok_adedi')
+          .in('id', chunk)
+        for (const r of currentRows || []) {
+          currentMap.set(r.id, { ad: r.ad, stok_adedi: Number(r.stok_adedi ?? 0) })
+        }
       }
 
       const results: Array<{
@@ -115,11 +134,11 @@ export async function POST(req: NextRequest) {
         delta: number
         sescimMode: string
       }> = []
+      let hasOrtakChange = false
+      let changedCount = 0
+      let unchangedCount = 0
 
-      for (const item of rawItems) {
-        const uid = String(item.urun_id || '').trim()
-        const qty = Math.trunc(Number(item.adet))
-        if (!uid || !Number.isFinite(qty)) continue
+      for (const [uid, qty] of Array.from(mergedMap.entries())) {
         const cur = currentMap.get(uid)
         if (!cur) continue
 
@@ -136,6 +155,7 @@ export async function POST(req: NextRequest) {
           if (qty < 0) continue
           delta = qty - cur.stok_adedi
           if (delta === 0) {
+            unchangedCount += 1
             results.push({
               urun_id: uid,
               ad: cur.ad,
@@ -156,7 +176,10 @@ export async function POST(req: NextRequest) {
           kaynak,
           aciklama: note,
           userId: admin.userId,
+          skipRevalidate: true,
         })
+        changedCount += 1
+        if (res.sescimMode === 'ortak') hasOrtakChange = true
 
         results.push({
           urun_id: uid,
@@ -168,9 +191,16 @@ export async function POST(req: NextRequest) {
         })
       }
 
+      // Tüm toplu işlem sonunda önbellek ve Sescim revalidate yalnızca 1 kez tetiklenir
+      if (changedCount > 0) {
+        await flushMasterStockRevalidate(hasOrtakChange)
+      }
+
       return NextResponse.json({
         success: true,
         processedCount: results.length,
+        changedCount,
+        unchangedCount,
         results,
       })
     }

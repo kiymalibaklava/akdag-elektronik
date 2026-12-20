@@ -24,8 +24,7 @@ import { createServerSupabaseClient } from '@/lib/supabase-server'
 import { PUBLIC_PRODUCT_FIELDS } from '@/lib/product-queries'
 import { unstable_cache } from 'next/cache'
 
-export const dynamic = 'force-dynamic'
-export const revalidate = 0
+export const revalidate = 60
 
 const categories = [
   {
@@ -268,7 +267,7 @@ export default async function HomePage() {
               <div className="relative bg-[#141414] border border-white/10 overflow-hidden silver-border flex items-center justify-center group shadow-2xl shadow-black">
                 <a href="https://akustek.com" target="_blank" rel="noopener noreferrer" className="relative w-full block">
                   <Image
-                    src="/akustek.png"
+                    src="/akustek.webp"
                     alt="Akustek Akıllı Okul Saati"
                     width={1600}
                     height={1000}

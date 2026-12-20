@@ -39,6 +39,7 @@ export default function Navbar() {
   const pathname = usePathname()
   const megaTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const megaRef = useRef<HTMLDivElement>(null)
+  const lastCartPullRef = useRef<number>(0)
   const supabase = useRef(createClient()).current
 
   const checkBayi = useCallback(async (sessionUser: User | null) => {
@@ -48,6 +49,7 @@ export default function Navbar() {
       const approved = await getBayiStatus(supabase, sessionUser.id)
       setIsBayi(approved)
       if (approved) {
+        lastCartPullRef.current = Date.now()
         pullCartFromSupabase()
       } else {
         clearCart()
@@ -68,10 +70,14 @@ export default function Navbar() {
     return () => subscription.unsubscribe()
   }, [supabase, checkBayi])
 
-  // Farklı cihazdan eklenen ürünlerin anlık görünmesi için sekme odaklandığında sepeti yenile
+  // Farklı cihazdan eklenen ürünlerin anlık görünmesi için sekme odaklandığında sepeti yenile (30 sn throttle)
   useEffect(() => {
     const onFocus = () => {
-      if (isBayi) pullCartFromSupabase()
+      if (!isBayi) return
+      const now = Date.now()
+      if (now - lastCartPullRef.current < 30_000) return
+      lastCartPullRef.current = now
+      pullCartFromSupabase()
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
@@ -79,7 +85,7 @@ export default function Navbar() {
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 40)
-    window.addEventListener('scroll', onScroll)
+    window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
