@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { Eye, EyeOff, LogIn } from 'lucide-react'
 import { createClient } from '@/lib/supabase'
 
@@ -9,73 +9,77 @@ interface Props {
 }
 
 export default function AdminLoginForm({ onSuccess }: Props) {
-  const [email, setEmail] = useState('')
+  const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [showPass, setShowPass] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  const handleLogin = async () => {
-    if (!email || !password) return
+  const handleLogin = async (e?: FormEvent) => {
+    if (e) e.preventDefault()
+    if (!identifier.trim() || !password) return
+
     setLoading(true)
     setError('')
 
-    const supabase = createClient()
-    const { error: err } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    })
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          password,
+        }),
+      })
 
-    if (err) {
-      if (err.message.includes('Invalid login credentials')) {
-        setError('E-posta veya şifre hatalı.')
-      } else if (err.message.includes('Email not confirmed')) {
-        setError('E-posta doğrulanmamış.')
-      } else {
-        setError(`Hata: ${err.message}`)
+      const json = await res.json().catch(() => ({}))
+
+      if (!res.ok || !json?.access_token || !json?.refresh_token) {
+        setError(json?.error || 'Kullanıcı adı/e-posta veya şifre hatalı.')
+        setLoading(false)
+        return
       }
+
+      const supabase = createClient()
+      const { error: setErr } = await supabase.auth.setSession({
+        access_token: json.access_token,
+        refresh_token: json.refresh_token,
+      })
+
+      if (setErr) {
+        setError('Oturum başlatılamadı. Lütfen tekrar deneyin.')
+        setLoading(false)
+        return
+      }
+
+      onSuccess()
+    } catch {
+      setError('Sunucuya bağlanılamadı. Lütfen tekrar deneyin.')
       setLoading(false)
-      return
     }
-
-    onSuccess()
   }
-
-  const handleReset = () => {
-    window.location.href = '/bayi/sifre-sifirla'
-  }
-
-  // resetMode artık kullanılmıyor — kullanıcı doğrudan /bayi/sifre-sifirla'ya yönlendiriliyor
 
   return (
-    <div className="space-y-5">
+    <form onSubmit={handleLogin} className="space-y-5">
       <div>
         <label className="font-display font-semibold text-xs tracking-widest uppercase text-white/40 block mb-2">
-          E-posta
+          Kullanıcı Adı veya E-posta
         </label>
         <input
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          type="text"
+          value={identifier}
+          onChange={(e) => setIdentifier(e.target.value)}
           className="input-dark"
-          placeholder="admin@akdagelektronik.com"
-          onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
-          autoComplete="email"
+          placeholder="MustafaAkdag veya e-posta"
+          autoComplete="username"
+          required
         />
       </div>
 
       <div>
-        <div className="flex items-center justify-between mb-2">
-          <label className="font-display font-semibold text-xs tracking-widest uppercase text-white/40">
-            Şifre
-          </label>
-          <button
-            onClick={handleReset}
-            className="font-body text-white/25 hover:text-brand-red text-xs transition-colors"
-          >
-            Şifremi unuttum
-          </button>
-        </div>
+        <label className="font-display font-semibold text-xs tracking-widest uppercase text-white/40 block mb-2">
+          Şifre
+        </label>
         <div className="relative">
           <input
             type={showPass ? 'text' : 'password'}
@@ -83,11 +87,15 @@ export default function AdminLoginForm({ onSuccess }: Props) {
             onChange={(e) => setPassword(e.target.value)}
             className="input-dark pr-12"
             placeholder="••••••••"
-            onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
             autoComplete="current-password"
+            required
           />
-          <button type="button" onClick={() => setShowPass(!showPass)}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-white/20 hover:text-white/50 transition-colors">
+          <button
+            type="button"
+            onClick={() => setShowPass(!showPass)}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-white/20 hover:text-white/50 transition-colors"
+            aria-label={showPass ? 'Şifreyi gizle' : 'Şifreyi göster'}
+          >
             {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
           </button>
         </div>
@@ -100,16 +108,17 @@ export default function AdminLoginForm({ onSuccess }: Props) {
       )}
 
       <button
-        onClick={handleLogin}
-        disabled={loading || !email || !password}
+        type="submit"
+        disabled={loading || !identifier.trim() || !password}
         className="btn-primary w-full justify-center text-sm disabled:opacity-40 disabled:cursor-not-allowed"
       >
-        {loading
-          ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          : <LogIn size={15} />
-        }
+        {loading ? (
+          <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+        ) : (
+          <LogIn size={15} />
+        )}
         {loading ? 'Giriş yapılıyor...' : 'Giriş Yap'}
       </button>
-    </div>
+    </form>
   )
 }

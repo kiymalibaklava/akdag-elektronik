@@ -44,21 +44,23 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  if (request.nextUrl.pathname.startsWith('/admin') && user) {
-    const { data: row, error } = await supabase
-      .from('site_admins')
-      .select('user_id')
-      .eq('user_id', user.id)
-      .maybeSingle()
+  if (request.nextUrl.pathname.startsWith('/admin')) {
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive')
+    response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private')
 
-    if (error?.code === '42P01' || error?.message?.includes('does not exist')) {
-      return response
-    }
+    if (user) {
+      const { data: row, error } = await supabase
+        .from('site_admins')
+        .select('user_id')
+        .eq('user_id', user.id)
+        .maybeSingle()
 
-    if (!row) {
-      const u = new URL('/', request.url)
-      u.searchParams.set('yetki', 'admin')
-      return NextResponse.redirect(u)
+      // Fail-closed: sorgu hatası veya yetkisiz kullanıcı durumunda her zaman ana sayfaya yönlendir
+      if (error || !row) {
+        const u = new URL('/', request.url)
+        u.searchParams.set('yetki', 'admin')
+        return NextResponse.redirect(u)
+      }
     }
   }
 

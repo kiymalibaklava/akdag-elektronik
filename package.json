@@ -9,7 +9,9 @@
     "lint": "next lint",
     "test": "vitest run",
     "cari:sync": "node scripts/sync-cari.js --active-only",
-    "cari:sync:full": "node scripts/sync-cari.js --full"
+    "cari:sync:full": "node scripts/sync-cari.js --full",
+    "wolvox:stok": "node scripts/sync-wolvox.js",
+    "wolvox:nightly": "node scripts/nightly-wolvox-sync.js"
   },
   "dependencies": {
     "@supabase/ssr": "^0.3.0",

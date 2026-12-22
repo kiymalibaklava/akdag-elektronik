@@ -12,10 +12,13 @@
  *   node scripts/sync-cari.js --company=22 --active-only
  */
 
+const fs = require('fs')
 const path = require('path')
 const Firebird = require('node-firebird')
 const { createClient } = require('@supabase/supabase-js')
-require('dotenv').config({ path: path.resolve(__dirname, '../.env.local') })
+const localEnvPath = path.resolve(__dirname, '.env.local')
+const parentEnvPath = path.resolve(__dirname, '../.env.local')
+require('dotenv').config({ path: fs.existsSync(localEnvPath) ? localEnvPath : parentEnvPath })
 
 const args = process.argv.slice(2)
 const DRY_RUN = args.includes('--dry-run')

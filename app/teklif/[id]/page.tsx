@@ -1,6 +1,14 @@
+import type { Metadata } from 'next'
 import { createClient } from '@supabase/supabase-js'
 import { notFound } from 'next/navigation'
 import ProposalPageClient from './ProposalPageClient'
+
+export const metadata: Metadata = {
+  robots: {
+    index: false,
+    follow: false,
+  },
+}
 
 // Bu sayfa public (müşteri erişimli) olduğundan
 // anon key'le RLS engeli yaşamamak için service_role kullanıyoruz.
