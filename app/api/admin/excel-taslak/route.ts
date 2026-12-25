@@ -7,6 +7,12 @@ import { verifyAdmin } from '@/lib/admin-auth'
 import { buildBrandIndex, resolveCanonicalBrand } from '@/lib/brand-normalizer'
 import { generateProductSlug } from '@/lib/excel-parser'
 import { normalizeParaBirimi } from '@/lib/kur'
+import {
+  buildCatalogMatchIndex,
+  matchDraftToCatalog,
+  type CatalogProductStub,
+  type ProductMatchResult,
+} from '@/lib/product-matcher'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -194,6 +200,54 @@ async function fetchExistingBrandsFast(): Promise<string[]> {
   return fetchAllExistingBrandsFallback()
 }
 
+async function fetchCatalogStubs(): Promise<CatalogProductStub[]> {
+  const stubs: CatalogProductStub[] = []
+  const pageSize = 1000
+  for (let from = 0; from < 10000; from += pageSize) {
+    const { data, error } = await supabaseAdmin
+      .from('urunler')
+      .select(
+        'id, ad, marka, model_kodu, barkod, fiyat, para_birimi, bayi_fiyati, bayi_para_birimi, fotograflar, slug'
+      )
+      .range(from, from + pageSize - 1)
+    if (error || !data || data.length === 0) break
+    for (const row of data) {
+      stubs.push({
+        id: row.id,
+        ad: row.ad,
+        marka: row.marka ?? null,
+        model_kodu: row.model_kodu ?? null,
+        barkod: row.barkod ?? null,
+        fiyat: row.fiyat ?? null,
+        para_birimi: row.para_birimi ?? null,
+        bayi_fiyati: row.bayi_fiyati ?? null,
+        bayi_para_birimi: row.bayi_para_birimi ?? null,
+        fotograflar: Array.isArray(row.fotograflar) ? row.fotograflar : null,
+        slug: row.slug ?? null,
+      })
+    }
+    if (data.length < pageSize) break
+  }
+  return stubs
+}
+
+function toExistingProductSummary(match: ProductMatchResult | null) {
+  if (!match) return null
+  const p = match.product
+  return {
+    id: p.id,
+    ad: p.ad,
+    model_kodu: p.model_kodu,
+    barkod: p.barkod,
+    fiyat: p.fiyat,
+    para_birimi: p.para_birimi,
+    bayi_fiyati: p.bayi_fiyati,
+    bayi_para_birimi: p.bayi_para_birimi,
+    foto_sayisi: Array.isArray(p.fotograflar) ? p.fotograflar.length : 0,
+    matched_by: match.matched_by,
+  }
+}
+
 function revalidateCatalog() {
   try {
     revalidatePath('/')
@@ -214,87 +268,127 @@ export async function GET(request: Request) {
   const partiId = (searchParams.get('parti_id') || '').trim()
   const marka = (searchParams.get('marka') || '').trim()
   const search = (searchParams.get('search') || '').trim()
+  const matchFilter = (searchParams.get('matchFilter') || 'all').trim() // 'all' | 'new' | 'existing'
   const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1)
   const pageSize = Math.min(100, Math.max(10, parseInt(searchParams.get('pageSize') || '30', 10) || 30))
   const includeMeta = searchParams.get('includeMeta') !== '0'
 
-  let query = supabaseAdmin.from('excel_urun_taslaklari').select('*', { count: 'exact' })
-
-  if (durum !== 'hepsi') query = query.eq('durum', durum)
-  if (partiId) query = query.eq('parti_id', partiId)
-  if (marka) query = query.eq('marka', marka)
-  if (search) {
-    const safe = search.replace(/[%_,()]/g, '').trim()
-    if (safe) {
-      query = query.or(
-        `urun_adi.ilike.%${safe}%,urun_kodu.ilike.%${safe}%,marka.ilike.%${safe}%,barkod.ilike.%${safe}%`
-      )
+  const applyBaseFilters = (q: any) => {
+    let out = q
+    if (durum !== 'hepsi') out = out.eq('durum', durum)
+    if (partiId) out = out.eq('parti_id', partiId)
+    if (marka) out = out.eq('marka', marka)
+    if (search) {
+      const safe = search.replace(/[%_,()]/g, '').trim()
+      if (safe) {
+        out = out.or(
+          `urun_adi.ilike.%${safe}%,urun_kodu.ilike.%${safe}%,marka.ilike.%${safe}%,barkod.ilike.%${safe}%`
+        )
+      }
     }
+    return out
   }
 
   const from = (page - 1) * pageSize
   const to = from + pageSize - 1
 
-  const { data: items, count, error } = await query
-    .order('satir_no', { ascending: true })
-    .order('created_at', { ascending: true })
-    .range(from, to)
+  const catalogStubs = await fetchCatalogStubs()
+  const catalogIndex = buildCatalogMatchIndex(catalogStubs)
 
-  if (isMissingTableError(error)) return migrationResponse()
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  let items: Array<Record<string, any>> = []
+  let total = 0
+  let matchCounts: { yeni: number; mevcut: number } | null = null
 
-  // Sayfadaki ürün kodlarını canlı urunler tablosuyla büyük/küçük harf duyarsız eşleştir
-  const rawCodes = Array.from(
-    new Set(
-      (items || [])
-        .map((r) => (r.urun_kodu ? String(r.urun_kodu).trim() : ''))
-        .filter(Boolean)
-    )
-  )
-  const lookupVariants = Array.from(
-    new Set(rawCodes.flatMap((c) => [c, c.toUpperCase(), c.toLowerCase()]))
-  )
-  const existingByCode = new Map<
-    string,
-    { id: string; ad: string; fiyat: number | null; para_birimi: string | null; foto_sayisi: number }
-  >()
+  if (matchFilter === 'new' || matchFilter === 'existing') {
+    // 3 katmanlı eşleştirme sunucuda yapıldığı için filtrelenmiş taslak kümesi üzerinde kesin sayfalama
+    const allMatching: Array<Record<string, any>> = []
+    let scanErr: any = null
+    const scanStep = 1000
+    for (let s = 0; s < 5000; s += scanStep) {
+      const { data: chunk, error: cErr } = await applyBaseFilters(
+        supabaseAdmin.from('excel_urun_taslaklari').select('*')
+      )
+        .order('satir_no', { ascending: true })
+        .order('created_at', { ascending: true })
+        .range(s, s + scanStep - 1)
+      if (cErr) {
+        scanErr = cErr
+        break
+      }
+      if (!chunk || chunk.length === 0) break
+      allMatching.push(...chunk)
+      if (chunk.length < scanStep) break
+    }
+    if (isMissingTableError(scanErr)) return migrationResponse()
+    if (scanErr) return NextResponse.json({ error: scanErr.message }, { status: 500 })
 
-  if (lookupVariants.length > 0) {
-    for (const part of chunkArray(lookupVariants, 60)) {
-      const { data: matched } = await supabaseAdmin
-        .from('urunler')
-        .select('id, ad, model_kodu, fiyat, para_birimi, fotograflar')
-        .in('model_kodu', part)
-
-      for (const m of matched || []) {
-        const k = String(m.model_kodu || '').trim().toUpperCase()
-        if (!k) continue
-        existingByCode.set(k, {
-          id: m.id,
-          ad: m.ad,
-          fiyat: m.fiyat ?? null,
-          para_birimi: m.para_birimi ?? null,
-          foto_sayisi: Array.isArray(m.fotograflar) ? m.fotograflar.length : 0,
-        })
+    let yeni = 0
+    let mevcut = 0
+    const filtered: Array<Record<string, any>> = []
+    for (const row of allMatching) {
+      const match = matchDraftToCatalog(row, catalogIndex)
+      if (match) {
+        mevcut += 1
+        if (matchFilter === 'existing') {
+          filtered.push({ ...row, existing_product: toExistingProductSummary(match) })
+        }
+      } else {
+        yeni += 1
+        if (matchFilter === 'new') {
+          filtered.push({ ...row, existing_product: null })
+        }
       }
     }
-  }
+    matchCounts = { yeni, mevcut }
+    total = filtered.length
+    items = filtered.slice(from, to + 1)
+  } else {
+    const { data, count, error } = await applyBaseFilters(
+      supabaseAdmin.from('excel_urun_taslaklari').select('*', { count: 'exact' })
+    )
+      .order('satir_no', { ascending: true })
+      .order('created_at', { ascending: true })
+      .range(from, to)
 
-  const enrichedItems = (items || []).map((row) => ({
-    ...row,
-    existing_product: row.urun_kodu
-      ? existingByCode.get(String(row.urun_kodu).trim().toUpperCase()) || null
-      : null,
-  }))
+    if (isMissingTableError(error)) return migrationResponse()
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+
+    total = count || 0
+    items = (data || []).map((row: Record<string, any>) => ({
+      ...row,
+      existing_product: toExistingProductSummary(matchDraftToCatalog(row, catalogIndex)),
+    }))
+
+    if (includeMeta) {
+      let yeni = 0
+      let mevcut = 0
+      const scanStep = 1000
+      for (let s = 0; s < 5000; s += scanStep) {
+        const { data: lightRows } = await applyBaseFilters(
+          supabaseAdmin
+            .from('excel_urun_taslaklari')
+            .select('id, urun_kodu, barkod, marka, urun_adi')
+        ).range(s, s + scanStep - 1)
+        if (!lightRows || lightRows.length === 0) break
+        for (const lr of lightRows) {
+          if (matchDraftToCatalog(lr, catalogIndex)) mevcut += 1
+          else yeni += 1
+        }
+        if (lightRows.length < scanStep) break
+      }
+      matchCounts = { yeni, mevcut }
+    }
+  }
 
   const meta = includeMeta ? await fetchSummaryViaRpcOrFallback(partiId || null) : null
 
   return NextResponse.json({
-    data: enrichedItems,
-    total: count || 0,
+    data: items,
+    total,
     page,
     pageSize,
-    totalPages: Math.max(1, Math.ceil((count || 0) / pageSize)),
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...(matchCounts ? { matchCounts } : {}),
     ...(meta
       ? {
           counts: meta.counts,
@@ -325,6 +419,7 @@ export async function POST(request: Request) {
 
       const defaultCurrency = normalizeParaBirimi(body?.varsayilan_para_birimi, 'USD')
       const skipExistingDraftCodes = body?.skip_existing_draft_codes !== false
+      const skipExistingProducts = body?.skip_existing_products === true
       let partiId: string | null = body?.parti_id ? String(body.parti_id) : null
 
       if (!partiId) {
@@ -349,6 +444,9 @@ export async function POST(request: Request) {
 
       const existingBrands = await fetchExistingBrandsFast()
       const brandIndex = buildBrandIndex(existingBrands)
+      const catalogIndex = skipExistingProducts
+        ? buildCatalogMatchIndex(await fetchCatalogStubs())
+        : null
       const mergeCounts = new Map<string, { from: string; to: string; count: number; matchedExisting: boolean }>()
 
       // Mükerrer bekleyen taslak ürün kodu kontrolü (tek sorguda!)
@@ -378,6 +476,7 @@ export async function POST(request: Request) {
 
       const seenBatchCodes = new Set<string>()
       let skippedDuplicates = 0
+      let skippedExistingProducts = 0
       const cleanRows: Array<Record<string, any>> = []
 
       rows.forEach((r: Record<string, unknown>, idx: number) => {
@@ -385,6 +484,7 @@ export async function POST(request: Request) {
         if (!urunAdi) return
 
         const rawCode = r?.urun_kodu ? String(r.urun_kodu).trim().slice(0, 100) || null : null
+        const rawBarkod = r?.barkod ? String(r.barkod).trim().slice(0, 100) || null : null
         if (skipExistingDraftCodes && rawCode) {
           const upper = rawCode.toUpperCase()
           if (existingDraftCodes.has(upper) || seenBatchCodes.has(upper)) {
@@ -396,6 +496,18 @@ export async function POST(request: Request) {
 
         const rawMarka = r?.marka ? String(r.marka).trim() : ''
         const resolved = resolveCanonicalBrand(rawMarka, brandIndex)
+
+        if (
+          catalogIndex &&
+          matchDraftToCatalog(
+            { urun_kodu: rawCode, barkod: rawBarkod, marka: resolved.canonical, urun_adi: urunAdi },
+            catalogIndex
+          )
+        ) {
+          skippedExistingProducts += 1
+          return
+        }
+
         if (rawMarka && resolved.canonical && rawMarka !== resolved.canonical) {
           const mk = `${rawMarka}=>${resolved.canonical}`
           const cur = mergeCounts.get(mk)
@@ -461,7 +573,184 @@ export async function POST(request: Request) {
         parti_id: partiId,
         inserted: cleanRows.length,
         skipped_duplicates: skippedDuplicates,
+        skipped_existing_products: skippedExistingProducts,
         brand_merges: Array.from(mergeCounts.values()).slice(0, 30),
+      })
+    }
+
+    // ── A2. SADECE FİYAT GÜNCELLE (Fotoğraf, Kategori, Açıklama & Slug KORUNUR) ──
+    if (action === 'update_price_only') {
+      const catalogStubs = await fetchCatalogStubs()
+      const catalogIndex = buildCatalogMatchIndex(catalogStubs)
+      const stubById = new Map<string, CatalogProductStub>(catalogStubs.map((s) => [s.id, s]))
+
+      let targets: Array<Record<string, any>> = []
+
+      if (body?.id && typeof body.id === 'string') {
+        const { data: existingDraft, error } = await supabaseAdmin
+          .from('excel_urun_taslaklari')
+          .select('*')
+          .eq('id', body.id)
+          .maybeSingle()
+
+        if (isMissingTableError(error)) return migrationResponse()
+        if (!existingDraft) {
+          return NextResponse.json({ error: 'Taslak bulunamadı.' }, { status: 404 })
+        }
+
+        targets = [
+          {
+            ...existingDraft,
+            ...(body.liste_fiyati !== undefined ? { liste_fiyati: body.liste_fiyati } : {}),
+            ...(body.para_birimi !== undefined ? { para_birimi: body.para_birimi } : {}),
+            ...(body.bayi_fiyati !== undefined ? { bayi_fiyati: body.bayi_fiyati } : {}),
+            ...(body.bayi_para_birimi !== undefined ? { bayi_para_birimi: body.bayi_para_birimi } : {}),
+            ...(body.barkod !== undefined ? { barkod: body.barkod } : {}),
+            ...(body.urun_kodu !== undefined ? { urun_kodu: body.urun_kodu } : {}),
+            __target_product_id:
+              typeof body.target_product_id === 'string' ? body.target_product_id : null,
+          },
+        ]
+      } else if (Array.isArray(body?.ids) && body.ids.length > 0) {
+        for (const idChunk of chunkArray(body.ids as string[], 60)) {
+          const { data: drafts, error } = await supabaseAdmin
+            .from('excel_urun_taslaklari')
+            .select('*')
+            .in('id', idChunk)
+            .neq('durum', 'yayinlandi')
+          if (isMissingTableError(error)) return migrationResponse()
+          if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+          if (drafts) targets.push(...drafts)
+        }
+      } else if (body?.update_all_matched === true) {
+        const partiId = body?.parti_id ? String(body.parti_id).trim() : ''
+        const marka = body?.marka ? String(body.marka).trim() : ''
+        const search = body?.search ? String(body.search).trim() : ''
+        const scanStep = 1000
+        for (let s = 0; s < 5000; s += scanStep) {
+          let q = supabaseAdmin
+            .from('excel_urun_taslaklari')
+            .select('*')
+            .eq('durum', 'beklemede')
+          if (partiId) q = q.eq('parti_id', partiId)
+          if (marka) q = q.eq('marka', marka)
+          if (search) {
+            const safe = search.replace(/[%_,()]/g, '').trim()
+            if (safe) {
+              q = q.or(
+                `urun_adi.ilike.%${safe}%,urun_kodu.ilike.%${safe}%,marka.ilike.%${safe}%,barkod.ilike.%${safe}%`
+              )
+            }
+          }
+          const { data: chunk, error } = await q.range(s, s + scanStep - 1)
+          if (isMissingTableError(error)) return migrationResponse()
+          if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+          if (!chunk || chunk.length === 0) break
+          targets.push(...chunk)
+          if (chunk.length < scanStep) break
+        }
+      } else {
+        return NextResponse.json({ error: 'Güncellenecek taslak seçilmedi.' }, { status: 400 })
+      }
+
+      let updatedCount = 0
+      const skipped: Array<{ id: string; urun_adi: string; reason: string }> = []
+      const nowIso = new Date().toISOString()
+
+      for (const draft of targets) {
+        const urunAdi = String(draft.urun_adi || '').trim() || 'İsimsiz'
+        const forcedId = draft.__target_product_id ? String(draft.__target_product_id) : null
+        const existingProduct =
+          (forcedId ? stubById.get(forcedId) : null) ||
+          matchDraftToCatalog(draft, catalogIndex)?.product ||
+          null
+
+        if (!existingProduct) {
+          skipped.push({ id: draft.id, urun_adi: urunAdi, reason: 'Sitede eşleşen ürün bulunamadı.' })
+          continue
+        }
+
+        const listeNum =
+          draft.liste_fiyati !== null && draft.liste_fiyati !== undefined && draft.liste_fiyati !== ''
+            ? Number(draft.liste_fiyati)
+            : NaN
+        if (!Number.isFinite(listeNum) || listeNum <= 0) {
+          skipped.push({ id: draft.id, urun_adi: urunAdi, reason: 'Geçerli liste fiyatı yok.' })
+          continue
+        }
+
+        const pb = normalizeParaBirimi(draft.para_birimi, 'USD')
+        const bayiPb = normalizeParaBirimi(draft.bayi_para_birimi, pb)
+        const bayiNum =
+          draft.bayi_fiyati !== null &&
+          draft.bayi_fiyati !== undefined &&
+          draft.bayi_fiyati !== '' &&
+          Number(draft.bayi_fiyati) > 0
+            ? Math.round(Number(draft.bayi_fiyati) * 100) / 100
+            : existingProduct.bayi_fiyati
+
+        const pricePayload: Record<string, any> = {
+          fiyat: Math.round(listeNum * 100) / 100,
+          para_birimi: pb,
+          bayi_fiyati: bayiNum,
+          bayi_para_birimi:
+            draft.bayi_fiyati !== null &&
+            draft.bayi_fiyati !== undefined &&
+            draft.bayi_fiyati !== '' &&
+            Number(draft.bayi_fiyati) > 0
+              ? bayiPb
+              : existingProduct.bayi_para_birimi || pb,
+          fiyat_guncelleme: nowIso,
+          updated_at: nowIso,
+        }
+        // Sadece mevcut üründe boşsa barkod veya ürün kodunu tamamla
+        const draftBarkod = draft.barkod ? String(draft.barkod).trim() : ''
+        if (!existingProduct.barkod && draftBarkod) {
+          pricePayload.barkod = draftBarkod
+        }
+        const draftKod = draft.urun_kodu ? String(draft.urun_kodu).trim() : ''
+        if (!existingProduct.model_kodu && draftKod) {
+          pricePayload.model_kodu = draftKod
+        }
+
+        const { error: uErr } = await supabaseAdmin
+          .from('urunler')
+          .update(pricePayload)
+          .eq('id', existingProduct.id)
+
+        if (uErr) {
+          skipped.push({ id: draft.id, urun_adi: urunAdi, reason: uErr.message })
+          continue
+        }
+
+        await supabaseAdmin
+          .from('excel_urun_taslaklari')
+          .update({
+            liste_fiyati: pricePayload.fiyat,
+            para_birimi: pb,
+            bayi_fiyati:
+              draft.bayi_fiyati !== null && draft.bayi_fiyati !== undefined && draft.bayi_fiyati !== ''
+                ? Math.round(Number(draft.bayi_fiyati) * 100) / 100
+                : null,
+            bayi_para_birimi: pricePayload.bayi_para_birimi,
+            durum: 'yayinlandi',
+            yayinlanan_urun_id: existingProduct.id,
+            yayinlanma_tarihi: nowIso,
+            updated_at: nowIso,
+          })
+          .eq('id', draft.id)
+
+        updatedCount += 1
+      }
+
+      if (updatedCount > 0) {
+        revalidateCatalog()
+      }
+
+      return NextResponse.json({
+        success: true,
+        updated_count: updatedCount,
+        skipped,
       })
     }
 
@@ -519,28 +808,10 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Yayınlanacak taslak seçilmedi.' }, { status: 400 })
       }
 
-      // 1) Mevcut ürünleri tek sorguda eşleştir (N+1 yok!)
-      const existingByCode = new Map<string, { id: string; fotograflar: string[] | null; slug: string | null }>()
-      if (updateIfExists) {
-        const codes = Array.from(
-          new Set(
-            targets.map((t) => String(t.urun_kodu || '').trim()).filter(Boolean)
-          )
-        )
-        const variants = Array.from(new Set(codes.flatMap((c) => [c, c.toUpperCase(), c.toLowerCase()])))
-        if (variants.length > 0) {
-          for (const part of chunkArray(variants, 60)) {
-            const { data: existingRows } = await supabaseAdmin
-              .from('urunler')
-              .select('id, model_kodu, fotograflar, slug')
-              .in('model_kodu', part)
-            for (const ex of existingRows || []) {
-              const k = String(ex.model_kodu || '').trim().toUpperCase()
-              if (k) existingByCode.set(k, { id: ex.id, fotograflar: ex.fotograflar, slug: ex.slug })
-            }
-          }
-        }
-      }
+      // 1) Mevcut ürünleri 3 katmanlı eşleştirme ile tek geçişte bul (model_kodu -> barkod -> marka+ad)
+      const catalogIndex = updateIfExists
+        ? buildCatalogMatchIndex(await fetchCatalogStubs())
+        : null
 
       // 2) Aday slug çakışmalarını güvenli parçalarda ön-yükle (N+1 ve URL limiti yok!)
       const candidateSlugs = new Set<string>()
@@ -641,7 +912,12 @@ export async function POST(request: Request) {
         const rafKodu = draft.raf_kodu ? String(draft.raf_kodu).trim() || null : null
 
         const existingProduct =
-          updateIfExists && modelKodu ? existingByCode.get(modelKodu.toUpperCase()) || null : null
+          catalogIndex
+            ? matchDraftToCatalog(
+                { urun_kodu: modelKodu, barkod, marka: canonicalBrand, urun_adi: urunAdi },
+                catalogIndex
+              )?.product || null
+            : null
 
         const slug = existingProduct?.slug || pickUniqueSlug(urunAdi, modelKodu, existingProduct?.id || null)
 

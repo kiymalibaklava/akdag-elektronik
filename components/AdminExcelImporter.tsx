@@ -49,6 +49,7 @@ import {
   type WorkbookEmbeddedImages,
 } from '@/lib/excel-image-extractor'
 import { extractPdfTableRows } from '@/lib/pdf-table-parser'
+import { computePriceDiffPct, type ProductMatchBy } from '@/lib/product-matcher'
 import PhotoDropzone from './PhotoDropzone'
 
 interface Props {
@@ -70,9 +71,20 @@ interface PartiRow {
 interface ExistingProductSummary {
   id: string
   ad: string
+  model_kodu?: string | null
+  barkod?: string | null
   fiyat: number | null
   para_birimi: string | null
+  bayi_fiyati?: number | null
+  bayi_para_birimi?: string | null
   foto_sayisi: number
+  matched_by?: ProductMatchBy
+}
+
+const MATCH_LABEL: Record<ProductMatchBy, string> = {
+  model_kodu: 'Kod',
+  barkod: 'Barkod',
+  ad_marka: 'Ad/Marka',
 }
 
 interface DraftItem {
@@ -240,6 +252,8 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
 
   const [selectedPartiId, setSelectedPartiId] = useState('')
   const [durumFilter, setDurumFilter] = useState<'beklemede' | 'yayinlandi' | 'yoksayildi' | 'hepsi'>('beklemede')
+  const [matchFilter, setMatchFilter] = useState<'all' | 'new' | 'existing'>('all')
+  const [matchCounts, setMatchCounts] = useState<{ yeni: number; mevcut: number }>({ yeni: 0, mevcut: 0 })
   const [markaFilter, setMarkaFilter] = useState('')
   const [searchInput, setSearchInput] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
@@ -282,6 +296,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   const [previewThumbUrls, setPreviewThumbUrls] = useState<Record<string, string>>({})
   const [importing, setImporting] = useState(false)
   const [skipExistingCodes, setSkipExistingCodes] = useState(true)
+  const [skipExistingProducts, setSkipExistingProducts] = useState(false)
   const [importProgress, setImportProgress] = useState<{
     stage: 'photos' | 'rows'
     done: number
@@ -455,6 +470,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
 
         const params = new URLSearchParams({
           durum: dFilter,
+          matchFilter,
           page: String(pg),
           pageSize: '30',
           includeMeta: needMeta ? '1' : '0',
@@ -485,6 +501,9 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         setItems(freshItems)
         setTotal(json.total || 0)
         setTotalPages(json.totalPages || 1)
+        if (json.matchCounts) {
+          setMatchCounts(json.matchCounts)
+        }
         if (needMeta) {
           metaLoadedRef.current = true
           setPendingMetaReload(false)
@@ -526,7 +545,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         }
       }
     },
-    [fetchApiWithRetry, selectedPartiId, durumFilter, page, markaFilter, searchQuery, pendingMetaReload, notify]
+    [fetchApiWithRetry, selectedPartiId, durumFilter, matchFilter, page, markaFilter, searchQuery, pendingMetaReload, notify]
   )
 
   useEffect(() => {
@@ -544,7 +563,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   useEffect(() => {
     loadDrafts()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPartiId, durumFilter, page, markaFilter, searchQuery, reloadKey])
+  }, [selectedPartiId, durumFilter, matchFilter, page, markaFilter, searchQuery, reloadKey])
 
   // ── Excel Parsing ────────────────────────────────────────
   const updateActiveSheetConfig = useCallback(
@@ -1292,6 +1311,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       let partiId: string | null = null
       let insertedTotal = 0
       let skippedDupTotal = 0
+      let skippedExistingTotal = 0
 
       for (let i = 0; i < payloadRows.length; i += chunkSize) {
         const chunk = payloadRows.slice(i, i + chunkSize)
@@ -1308,6 +1328,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
               varsayilan_para_birimi: defaultCurrency,
               toplam_satir: payloadRows.length,
               skip_existing_draft_codes: skipExistingCodes,
+              skip_existing_products: skipExistingProducts,
               rows: chunk,
             }),
           }),
@@ -1319,6 +1340,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         partiId = json.parti_id
         insertedTotal += json.inserted ?? chunk.length
         skippedDupTotal += json.skipped_duplicates ?? 0
+        skippedExistingTotal += json.skipped_existing_products ?? 0
         setImportProgress({
           stage: 'rows',
           done: Math.min(payloadRows.length, i + chunk.length),
@@ -1333,9 +1355,11 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
             ? ` (${failedImageCount} fotoğraf yüklenemedi)`
             : ''
       const dupNote = skippedDupTotal > 0 ? ` (${skippedDupTotal} mükerrer kod atlandı)` : ''
+      const exNote =
+        skippedExistingTotal > 0 ? ` (${skippedExistingTotal} sitede zaten var, atlandı)` : ''
       notify(
         'ok',
-        `${insertedTotal} ürün taslak havuzuna aktarıldı${photoNote}${dupNote}! Şimdi kategori seçip yayınlayabilirsiniz.`
+        `${insertedTotal} ürün taslak havuzuna aktarıldı${photoNote}${dupNote}${exNote}! Şimdi kategori seçip yayınlayabilirsiniz.`
       )
       sheetConfigsRef.current = new Map()
       embeddedImagesRef.current = null
@@ -1349,6 +1373,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       setPendingMetaReload(true)
       setSelectedPartiId(partiId || '')
       setDurumFilter('beklemede')
+      setMatchFilter('all')
       setPage(1)
       setView('drafts')
       setReloadKey((k) => k + 1)
@@ -1402,6 +1427,111 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       setReloadKey((k) => k + 1)
     } catch (e: any) {
       notify('err', e?.message || 'Toplu işlem başarısız.')
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const handleBulkPriceOnly = async () => {
+    if (selectedIds.size === 0) return
+    if (
+      !confirm(
+        `Seçili ${selectedIds.size} taslaktan sitede eşleşenlerin YALNIZCA fiyatı güncellensin mi? (Fotoğraflara, kategorilere, açıklamalara ve stoklara dokunulmaz.)`
+      )
+    )
+      return
+    setBulkBusy(true)
+    try {
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'update_price_only',
+            ids: Array.from(selectedIds),
+          }),
+        }),
+        { retries: 2, timeoutMs: 55000 }
+      )
+      if (!res.ok) throw new Error(json.error || 'Fiyat güncelleme başarısız.')
+      const skipMsg = json.skipped?.length ? ` (${json.skipped.length} atlandı — eşleşmedi veya fiyat boş)` : ''
+      notify('ok', `${json.updated_count} ürünün sadece fiyatı güncellendi${skipMsg}.`)
+      onPublishedRef.current?.()
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
+    } catch (e: any) {
+      notify('err', e?.message || 'Fiyat güncelleme hatası.')
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const handleUpdateAllMatchedPrices = async () => {
+    if (matchCounts.mevcut <= 0) return
+    if (
+      !confirm(
+        `Bu filtredeki sitede eşleşen ${matchCounts.mevcut} ürünün YALNIZCA fiyatları güncellensin mi?\n\n• Fotoğraflar, kategoriler, açıklamalar, SEO linkleri ve stoklar KORUNUR.\n• Sadece geçerli fiyatı (>0) olan ürünler güncellenip taslaktan düşülür.`
+      )
+    )
+      return
+    setBulkBusy(true)
+    try {
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'update_price_only',
+            update_all_matched: true,
+            parti_id: selectedPartiId || undefined,
+            marka: markaFilter || undefined,
+            search: searchQuery || undefined,
+          }),
+        }),
+        { retries: 2, timeoutMs: 60000 }
+      )
+      if (!res.ok) throw new Error(json.error || 'Toplu fiyat güncelleme başarısız.')
+      const skipMsg = json.skipped?.length ? ` (${json.skipped.length} atlandı — fiyat boş/geçersiz)` : ''
+      notify('ok', `${json.updated_count} ürünün fiyatı güncellendi (fotoğraf & kategori korundu)${skipMsg}.`)
+      onPublishedRef.current?.()
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
+    } catch (e: any) {
+      notify('err', e?.message || 'Toplu fiyat güncelleme hatası.')
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const handleQuickPriceOnlyRow = async (item: DraftItem) => {
+    if (!item.existing_product || item.liste_fiyati === null || item.liste_fiyati <= 0) {
+      notify('err', 'Sadece fiyat güncellemek için geçerli liste fiyatı gerekli.')
+      return
+    }
+    setBulkBusy(true)
+    try {
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'update_price_only',
+            id: item.id,
+            target_product_id: item.existing_product?.id,
+          }),
+        })
+      )
+      if (!res.ok) throw new Error(json.error || 'Fiyat güncellenemedi.')
+      if (json.skipped?.length > 0) throw new Error(json.skipped[0].reason || 'Güncelleme atlandı.')
+      notify('ok', `"${item.urun_adi}" fiyatı güncellendi (fotoğraf & kategori korundu).`)
+      onPublishedRef.current?.()
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
+    } catch (e: any) {
+      notify('err', e?.message || 'Fiyat güncelleme hatası.')
     } finally {
       setBulkBusy(false)
     }
@@ -1708,6 +1838,50 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       setReloadKey((k) => k + 1)
     } catch (e: any) {
       setModalErr(e?.message || 'Kayıt hatası.')
+    } finally {
+      setModalBusy(false)
+    }
+  }
+
+  const handlePriceOnlyModal = async () => {
+    if (!editing || !editing.existing_product) return
+    const listeNum = Number(edListe)
+    if (edListe.trim() === '' || !Number.isFinite(listeNum) || listeNum <= 0) {
+      setModalErr('Sadece fiyat güncellemek için 0’dan büyük geçerli bir liste fiyatı giriniz.')
+      return
+    }
+    setModalBusy(true)
+    setModalErr('')
+    try {
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'update_price_only',
+            id: editing.id,
+            target_product_id: editing.existing_product?.id,
+            liste_fiyati: listeNum,
+            para_birimi: edPb,
+            bayi_fiyati: edBayi.trim() === '' ? null : Number(edBayi),
+            bayi_para_birimi: edBayiPb,
+            barkod: edBarkod.trim() || null,
+            urun_kodu: edKod.trim() || null,
+          }),
+        })
+      )
+      if (!res.ok) throw new Error(json.error || 'Fiyat güncellenemedi.')
+      if (json.skipped?.length > 0) {
+        throw new Error(json.skipped[0].reason || 'Güncelleme atlandı.')
+      }
+      notify('ok', `"${editing.existing_product.ad}" fiyatı güncellendi (fotoğraf & kategori korundu)!`)
+      onPublishedRef.current?.()
+      closeEditModal()
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
+    } catch (e: any) {
+      setModalErr(e?.message || 'Fiyat güncelleme hatası.')
     } finally {
       setModalBusy(false)
     }
@@ -2369,7 +2543,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
               {/* Aktarım Butonu & Progress */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
                 <div className="space-y-1.5">
-                  <label className="inline-flex items-center gap-2 text-xs text-white/80 cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={skipExistingCodes}
@@ -2377,6 +2551,15 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                       className="rounded border-white/20"
                     />
                     Bekleyen taslaklarda aynı ürün kodu varsa atla (mükerreri önle)
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-amber-200/90 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={skipExistingProducts}
+                      onChange={(e) => setSkipExistingProducts(e.target.checked)}
+                      className="rounded border-white/20"
+                    />
+                    Sitede zaten olan ürünleri hiç taslağa alma (yalnızca yeni ürünleri aktar)
                   </label>
                   <div className="text-xs text-white/60">
                     {sheetNames.length > 1 ? (
@@ -2530,6 +2713,47 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
               ))}
             </div>
 
+            {/* 3 Katmanlı Eşleşme Filtresi: Yeni vs Sitede Var */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all' as const, label: `Tüm Kayıtlar (${matchCounts.yeni + matchCounts.mevcut})` },
+                  { id: 'new' as const, label: `Sadece Yeni Ürünler (${matchCounts.yeni})` },
+                  { id: 'existing' as const, label: `Sitede Var — Fiyat Güncelle (${matchCounts.mevcut})` },
+                ].map((mf) => (
+                  <button
+                    key={mf.id}
+                    type="button"
+                    onClick={() => {
+                      setMatchFilter(mf.id)
+                      setPage(1)
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                      matchFilter === mf.id
+                        ? mf.id === 'existing'
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : mf.id === 'new'
+                            ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                            : 'bg-white/15 border-white/30 text-white'
+                        : 'bg-[#1A1A1A] border-white/10 text-white/50 hover:text-white'
+                    }`}
+                  >
+                    {mf.label}
+                  </button>
+                ))}
+              </div>
+              {durumFilter === 'beklemede' && matchCounts.mevcut > 0 && (
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={handleUpdateAllMatchedPrices}
+                  className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] uppercase tracking-wider flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <RefreshCw size={12} /> Tüm Eşleşenlerin ({matchCounts.mevcut}) Sadece Fiyatını Güncelle
+                </button>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
               <div className="relative md:col-span-2">
                 <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-brand-red" />
@@ -2575,6 +2799,15 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                   <span className="text-brand-red">{selectedIds.size}</span> taslak seçildi
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={handleBulkPriceOnly}
+                    className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 disabled:opacity-40"
+                    title="Fotoğraf, kategori ve açıklamalara dokunmadan sadece fiyatları güncelle"
+                  >
+                    <RefreshCw size={13} /> Sadece Fiyat Güncelle
+                  </button>
                   <button
                     type="button"
                     disabled={bulkBusy}
@@ -2745,8 +2978,11 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                                   </span>
                                 )}
                                 {item.existing_product && (
-                                  <span className="text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded font-semibold">
-                                    Sitede Var (Kod Eşleşti)
+                                  <span
+                                    className="text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded font-semibold"
+                                    title={`Eşleşen canlı ürün: ${item.existing_product.ad}`}
+                                  >
+                                    Sitede Var • {MATCH_LABEL[item.existing_product.matched_by || 'model_kodu']}
                                   </span>
                                 )}
                                 {item.durum === 'yayinlandi' && (
@@ -2760,16 +2996,49 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                               {item.marka || '—'}
                             </td>
                             <td className="px-3 py-3 font-mono whitespace-nowrap">
-                              <div className="text-white">
-                                {item.liste_fiyati !== null
-                                  ? `${item.liste_fiyati} ${item.para_birimi}`
-                                  : '—'}
-                              </div>
-                              {item.bayi_fiyati !== null && item.bayi_fiyati > 0 && (
-                                <div className="text-emerald-400 text-[10px]">
-                                  Bayi: {item.bayi_fiyati} {item.bayi_para_birimi}
-                                </div>
-                              )}
+                              {(() => {
+                                const ex = item.existing_product
+                                const diffPct = ex
+                                  ? computePriceDiffPct(
+                                      ex.fiyat,
+                                      ex.para_birimi,
+                                      item.liste_fiyati,
+                                      item.para_birimi
+                                    )
+                                  : null
+                                return (
+                                  <>
+                                    <div className="text-white flex items-center gap-1.5">
+                                      <span>
+                                        {item.liste_fiyati !== null
+                                          ? `${item.liste_fiyati} ${item.para_birimi}`
+                                          : '—'}
+                                      </span>
+                                      {diffPct !== null && diffPct !== 0 && (
+                                        <span
+                                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                            diffPct > 0
+                                              ? 'bg-rose-500/20 text-rose-300'
+                                              : 'bg-emerald-500/20 text-emerald-300'
+                                          }`}
+                                        >
+                                          {diffPct > 0 ? `+${diffPct}%` : `${diffPct}%`}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {ex && ex.fiyat !== null && (
+                                      <div className="text-[10px] text-amber-300/80">
+                                        Eski: {ex.fiyat} {ex.para_birimi || ''}
+                                      </div>
+                                    )}
+                                    {item.bayi_fiyati !== null && item.bayi_fiyati > 0 && (
+                                      <div className="text-emerald-400 text-[10px]">
+                                        Bayi: {item.bayi_fiyati} {item.bayi_para_birimi}
+                                      </div>
+                                    )}
+                                  </>
+                                )
+                              })()}
                             </td>
                             <td className="px-3 py-3 text-[11px] max-w-[180px]">
                               {item.kategori ? (
@@ -2798,13 +3067,29 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                               )}
                             </td>
                             <td className="px-3 py-3 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(item)}
-                                className="px-3 py-1.5 rounded-lg bg-brand-red hover:bg-brand-red-dark text-white font-bold text-[11px] uppercase tracking-wider"
-                              >
-                                {item.durum === 'yayinlandi' ? 'Düzenle' : 'Fotoğraf & Onayla'}
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                {item.existing_product &&
+                                  item.durum !== 'yayinlandi' &&
+                                  item.liste_fiyati !== null &&
+                                  item.liste_fiyati > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={bulkBusy}
+                                      onClick={() => handleQuickPriceOnlyRow(item)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] uppercase tracking-wider disabled:opacity-40"
+                                      title="Fotoğraf ve kategoriye dokunmadan sadece fiyatı güncelle"
+                                    >
+                                      Fiyat Güncelle
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(item)}
+                                  className="px-3 py-1.5 rounded-lg bg-brand-red hover:bg-brand-red-dark text-white font-bold text-[11px] uppercase tracking-wider"
+                                >
+                                  {item.durum === 'yayinlandi' ? 'Düzenle' : 'Fotoğraf & Onayla'}
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         )
@@ -2882,10 +3167,17 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                 <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
                   <div className="flex items-start gap-2">
                     <AlertTriangle size={16} className="text-amber-400 flex-shrink-0 mt-0.5" />
-                    <span>
-                      Bu ürün kodu (<strong>{editing.urun_kodu}</strong>) sitede zaten kayıtlı:{' '}
-                      <strong>{editing.existing_product.ad}</strong> ({editing.existing_product.foto_sayisi} fotoğraf).
-                    </span>
+                    <div>
+                      <div>
+                        Bu ürün <strong>{MATCH_LABEL[editing.existing_product.matched_by || 'model_kodu']}</strong> ile sitede zaten kayıtlı:{' '}
+                        <strong>{editing.existing_product.ad}</strong> ({editing.existing_product.foto_sayisi} fotoğraf).
+                      </div>
+                      {editing.existing_product.fiyat !== null && (
+                        <div className="text-[11px] text-amber-300/90 font-mono mt-0.5">
+                          Sitedeki Fiyat: {editing.existing_product.fiyat} {editing.existing_product.para_birimi || ''} → Listedeki: {edListe || '—'} {edPb}
+                        </div>
+                      )}
+                    </div>
                   </div>
                   <label className="inline-flex items-center gap-2 cursor-pointer whitespace-nowrap font-semibold">
                     <input
@@ -3273,6 +3565,17 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                 <Save size={14} /> Taslağı Kaydet
               </button>
               <div className="flex flex-wrap items-center gap-2">
+                {editing.existing_product && (
+                  <button
+                    type="button"
+                    disabled={modalBusy}
+                    onClick={handlePriceOnlyModal}
+                    className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 disabled:opacity-40"
+                    title="Kategori, fotoğraf ve açıklamaya dokunmadan sadece fiyatı güncelle"
+                  >
+                    <RefreshCw size={14} /> Sadece Fiyatı Güncelle
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={modalBusy || newPhotos.some((n) => n.compressing)}
