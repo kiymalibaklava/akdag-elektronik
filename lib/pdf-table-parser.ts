@@ -390,7 +390,7 @@ export function buildTableFromGridAndText(
 
   for (const item of nonEmptyItems) {
     const cx = item.x + Math.max(item.width, 0) / 2
-    const cy = item.height > 0 ? item.y + item.height / 2 : item.y + 3
+    const cy = item.height > 0 ? item.y + Math.min(item.height, 8) * 0.35 : item.y + 3
 
     let colIdx = -1
     for (let c = 0; c < numCols; c++) {

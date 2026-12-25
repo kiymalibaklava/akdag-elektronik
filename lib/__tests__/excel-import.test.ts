@@ -8,6 +8,7 @@ import {
   composeProductName,
   detectHeaderRow,
   detectImageColumn,
+  extractBrandFromName,
   generateProductSlug,
   isCoverSheetName,
   isSectionDividerRow,
@@ -202,6 +203,17 @@ describe('excel-parser', () => {
     expect(cleanBrandFromSheetName('CROWN PRO AUDIO USD')).toBe('CROWN')
     expect(cleanBrandFromSheetName('SOUNDCRAFT FİYAT LİSTESİ')).toBe('SOUNDCRAFT')
     expect(cleanBrandFromSheetName('DBX')).toBe('DBX')
+  })
+
+  it('extracts clean brands from distributor PDF/Excel filenames with dates and parent names', () => {
+    expect(extractBrandFromName('Harman AKG 20260910')).toBe('AKG')
+    expect(extractBrandFromName('Harman_JBL_TOUR_20260910')).toBe('JBL')
+    expect(extractBrandFromName('Ertekin_YeniMarka_20260910_Fiyat_Listesi')).toBe('YeniMarka')
+    expect(extractBrandFromName('SF_Soundcraft_10.09.2026_Katalog')).toBe('SOUNDCRAFT')
+    expect(extractBrandFromName('SF_Soundcraft_10.09.2026_Katalog', ['AKG', 'Soundcraft'])).toBe(
+      'Soundcraft'
+    )
+    expect(extractBrandFromName('Fiyat_Listesi_20260910')).toBeNull()
   })
 
   it('prepends brand to product name without duplicating existing brand prefix', () => {

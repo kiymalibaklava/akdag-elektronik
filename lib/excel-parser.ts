@@ -252,37 +252,187 @@ const GENERIC_NON_BRAND_EXACT = new Set([
   'tum urunler',
 ])
 
-const SHEET_TRAILING_QUALIFIER_RE =
-  /\s+(?:pro audio|price list|fiyat listesi|fiyat listesi|retail|tour|pro|lighting|commercial|install|studio|live|dj|accessories|aksesuar|liste|list|usd|eur|tl|202\d)$/i
+const DEFAULT_KNOWN_BRANDS = [
+  'AKG',
+  'JBL',
+  'CROWN',
+  'DBX',
+  'BSS',
+  'AMX',
+  'MARTIN',
+  'JEM',
+  'SOUNDCRAFT',
+  'SHURE',
+  'SENNHEISER',
+  'YAMAHA',
+  'BEHRINGER',
+  'RCF',
+  'ALLEN&HEATH',
+  'LD SYSTEMS',
+  'ELECTRO-VOICE',
+  'DYNACORD',
+  'QSC',
+  'MACKIE',
+  'ALTO',
+  'AUDAC',
+  'BOSE',
+  'MIDAS',
+  'TURBOSOUND',
+  'KLARK TEKNIK',
+  'TANNOY',
+  'LAB GRUPPEN',
+  'CLAY PAKY',
+  'ROBE',
+  'CHAUVET',
+  'AVOLITES',
+  'NOVASTAR',
+  'EPSON',
+  'PANASONIC',
+  'NEUTRIK',
+  'KLOTZ',
+  'SOMMER',
+  'CORDIAL',
+]
 
-const SHEET_TRAILING_QUALIFIER_TR_RE =
-  /\s+(?:FİYAT\s+LİSTESİ|FIYAT\s+LISTESI|PRO\s+AUDIO|PRICE\s+LIST|RETAIL|TOUR|PRO|LIGHTING|COMMERCIAL|INSTALL|STUDIO|LIVE|DJ|ACCESSORIES|AKSESUAR|LİSTE|LISTE|LIST|USD|EUR|TL|202\d)$/i
+const FILENAME_NOISE_TOKENS = new Set([
+  'fiyat',
+  'listesi',
+  'liste',
+  'list',
+  'price',
+  'prices',
+  'pricelist',
+  'katalog',
+  'catalog',
+  'catalogue',
+  'retail',
+  'tour',
+  'pro',
+  'audio',
+  'lighting',
+  'commercial',
+  'install',
+  'studio',
+  'live',
+  'dj',
+  'accessories',
+  'aksesuar',
+  'bayi',
+  'perakende',
+  'yeni',
+  'guncel',
+  'final',
+  'usd',
+  'eur',
+  'try',
+  'tl',
+  'harman',
+  'sf',
+  'ertekin',
+  'zuhal',
+  'dore',
+  'compel',
+  'asimetrik',
+  'elit',
+  'akdag',
+  'turkiye',
+  'turkey',
+  'tr',
+  'eu',
+  'kdv',
+  'haric',
+  'dahil',
+  'urun',
+  'urunler',
+  'products',
+  'data',
+  'tumu',
+  'tum',
+])
+
+/**
+ * Dosya veya sekme adından marka adını akıllıca çıkarır:
+ * - Önce bilinen markalar (DB + yaygın Pro Audio/Işık/Görüntü markaları) ile kelime sınırı eşleşmesi yapar.
+ * - Eşleşme yoksa tarih, yıl, sürüm, distribütör adı ve fiyat listesi kelimelerini temizler.
+ * Örn: "Harman AKG 20260910" -> "AKG"
+ *      "Harman_JBL_TOUR_20260910" -> "JBL"
+ *      "Ertekin_YeniMarka_20260910_Fiyat_Listesi" -> "YeniMarka"
+ *      "Fiyat_Listesi_20260910" -> null
+ */
+export function extractBrandFromName(
+  rawName: string,
+  knownBrands: string[] = []
+): string | null {
+  const spaced = String(rawName ?? '')
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!spaced) return null
+  if (isCoverSheetName(spaced)) return null
+
+  const normFull = normalizeHeader(spaced)
+  if (!normFull) return null
+  if (/^sheet\s*\d*$/i.test(normFull) || /^sayfa\s*\d*$/i.test(normFull)) return null
+  if (GENERIC_NON_BRAND_EXACT.has(normFull)) return null
+
+  // Pass 1: Bilinen marka eşleşmesi (DB'deki markaların yazımı öncelikli, en uzun eşleşme kazanır)
+  const candidateMap = new Map<string, string>()
+  for (const b of DEFAULT_KNOWN_BRANDS) {
+    const k = normalizeHeader(b)
+    if (k && k.length >= 2 && !FILENAME_NOISE_TOKENS.has(k)) {
+      candidateMap.set(k, b)
+    }
+  }
+  for (const b of knownBrands) {
+    const clean = String(b ?? '').trim()
+    const k = normalizeHeader(clean)
+    if (k && k.length >= 2 && !FILENAME_NOISE_TOKENS.has(k)) {
+      candidateMap.set(k, clean) // DB yazımı öncelikli
+    }
+  }
+
+  const paddedHaystack = ` ${normFull} `
+  const sortedCandidates = Array.from(candidateMap.entries()).sort(
+    (a, b) => b[0].length - a[0].length
+  )
+  for (const [normBrand, displayBrand] of sortedCandidates) {
+    if (paddedHaystack.includes(` ${normBrand} `)) {
+      return displayBrand
+    }
+  }
+
+  // Pass 2: Yeni markalar için kural tabanlı temizleme (tarih, yıl, sürüm, gürültü kelimeler)
+  const rawTokens = spaced
+    .replace(/\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g, ' ')
+    .replace(/\b\d{4}[./-]\d{1,2}[./-]\d{1,2}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+
+  const keptTokens: string[] = []
+  for (const tok of rawTokens) {
+    const cleanTok = tok.replace(/^[()[\],.;:]+|[()[\],.;:]+$/g, '').trim()
+    if (!cleanTok) continue
+    const normTok = normalizeHeader(cleanTok)
+    if (!normTok) continue
+    if (/^\d{6,8}$/.test(normTok)) continue // 20260910, 10092026
+    if (/^20\d{2}$/.test(normTok)) continue // 2024, 2025, 2026
+    if (/^\d+$/.test(normTok)) continue // salt sayılar
+    if (/^(?:v|rev|r)\d+(?:\.\d+)?$/i.test(normTok)) continue // v2, rev1
+    if (FILENAME_NOISE_TOKENS.has(normTok)) continue
+    keptTokens.push(cleanTok)
+  }
+
+  if (keptTokens.length === 0) return null
+  return keptTokens.join(' ').trim()
+}
 
 /**
  * Excel sekme adından marka adını temizler (örn: "AKG RETAIL" -> "AKG", "ANASAYFA" -> null).
  */
 export function cleanBrandFromSheetName(sheetName: string): string | null {
-  const trimmed = String(sheetName ?? '').replace(/\s+/g, ' ').trim()
-  if (!trimmed) return null
-  if (isCoverSheetName(trimmed)) return null
-
-  const norm = normalizeHeader(trimmed)
-  if (/^sheet\s*\d*$/i.test(norm) || /^sayfa\s*\d*$/i.test(norm)) return null
-  if (GENERIC_NON_BRAND_EXACT.has(norm)) return null
-
-  let candidate = trimmed
-  for (let i = 0; i < 6; i++) {
-    const next = candidate
-      .replace(SHEET_TRAILING_QUALIFIER_TR_RE, '')
-      .replace(SHEET_TRAILING_QUALIFIER_RE, '')
-      .trim()
-    if (next === candidate) break
-    candidate = next
-  }
-
-  // Tüm niteleyiciler atılınca boş kaldıysa orijinal sekme adına dön
-  if (!candidate) return trimmed
-  return candidate
+  return extractBrandFromName(sheetName)
 }
 
 function normalizeAlnumTr(input: string): string {

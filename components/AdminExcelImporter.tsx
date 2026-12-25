@@ -32,10 +32,10 @@ import { buildBrandIndex, resolveCanonicalBrand } from '@/lib/brand-normalizer'
 import {
   autoMapColumns,
   calculateDiscountedDealerPrice,
-  cleanBrandFromSheetName,
   composeProductName,
   detectHeaderRow,
   detectImageColumn,
+  extractBrandFromName,
   isCoverSheetName,
   isSectionDividerRow,
   parseExcelPrice,
@@ -636,8 +636,8 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         const excelMarka = String(getVal(cfg.colMap.marka) ?? '').trim()
         const brandCandidate =
           excelMarka ||
-          (opts.useSheetBrand && cfg.suggestedBrand ? cfg.suggestedBrand : '') ||
-          opts.fallbackBrand.trim()
+          opts.fallbackBrand.trim() ||
+          (opts.useSheetBrand && cfg.suggestedBrand ? cfg.suggestedBrand : '')
 
         const resolved = resolveCanonicalBrand(brandCandidate, brandIndex)
         if (brandCandidate && resolved.canonical && brandCandidate !== resolved.canonical) {
@@ -736,7 +736,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         const headers = (pdfRes.rows[detectedIdx] || []).map((c) => String(c ?? '').trim())
         const mapped = autoMapColumns(headers)
         const imageColIdx = detectImageColumn(headers)
-        const suggestedBrand = cleanBrandFromSheetName(baseName)
+        const suggestedBrand = extractBrandFromName(baseName, existingBrands)
 
         const newConfigs = new Map<string, SheetConfig>()
         newConfigs.set(baseName, {
@@ -760,14 +760,14 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         setRawRows(pdfRes.rows)
         setHeaderRowIdx(detectedIdx)
         setColMap(mapped)
-        setUseSheetNameAsBrand(mapped.marka === null && Boolean(suggestedBrand))
+        setUseSheetNameAsBrand(false)
+        setFixedBrand(suggestedBrand || '')
         setPrependBrandToName(
           mapped.urun_adi !== null &&
             normalizeModelHeaderCheck(headers[mapped.urun_adi]) &&
             mapped.marka === null &&
             Boolean(suggestedBrand)
         )
-        setFixedBrand('')
         setDealerDiscountPct('')
         setSkipDividerRows(true)
         setExcelFileName(file.name)
@@ -811,7 +811,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         const mapped = autoMapColumns(headers)
         const imageColIdx = detectImageColumn(headers)
         const isCover = isCoverSheetName(sn)
-        const suggestedBrand = cleanBrandFromSheetName(sn)
+        const suggestedBrand = extractBrandFromName(sn, existingBrands)
         const sheetImgMap = embedded.bySheet?.[sn]
         const embeddedImageCount = sheetImgMap
           ? Object.values(sheetImgMap).reduce((sum, arr) => sum + (arr.length > 0 ? 1 : 0), 0)
@@ -2333,7 +2333,25 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                           )}
                           <td className="px-3 py-2 font-mono text-white/60">{r.urun_kodu || '—'}</td>
                           <td className="px-3 py-2 font-semibold text-sky-300">{r.marka || '—'}</td>
-                          <td className="px-3 py-2 text-white max-w-xs truncate">{r.urun_adi}</td>
+                          <td className="px-3 py-2 max-w-sm">
+                            <div className="text-white font-medium truncate" title={r.urun_adi}>
+                              {r.urun_adi}
+                            </div>
+                            {(r.aciklama || r.barkod) && (
+                              <div className="flex items-center gap-2 mt-0.5 text-[10px] text-white/45 min-w-0">
+                                {r.aciklama && (
+                                  <span className="truncate" title={r.aciklama}>
+                                    {r.aciklama}
+                                  </span>
+                                )}
+                                {r.barkod && (
+                                  <span className="font-mono bg-white/5 px-1.5 py-0.5 rounded flex-shrink-0 text-white/55">
+                                    {r.barkod}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-3 py-2 font-mono text-white/90">
                             {r.liste_fiyati !== null ? `${r.liste_fiyati} ${r.para_birimi}` : '—'}
                           </td>
