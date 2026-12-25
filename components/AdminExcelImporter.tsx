@@ -48,6 +48,7 @@ import {
   type ExtractedImageRef,
   type WorkbookEmbeddedImages,
 } from '@/lib/excel-image-extractor'
+import { extractPdfTableRows } from '@/lib/pdf-table-parser'
 import PhotoDropzone from './PhotoDropzone'
 
 interface Props {
@@ -277,6 +278,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   const [dealerDiscountPct, setDealerDiscountPct] = useState('')
   const [extractEmbeddedPhotos, setExtractEmbeddedPhotos] = useState(true)
   const [parsingFile, setParsingFile] = useState(false)
+  const [parsingStatus, setParsingStatus] = useState('')
   const [previewThumbUrls, setPreviewThumbUrls] = useState<Record<string, string>>({})
   const [importing, setImporting] = useState(false)
   const [skipExistingCodes, setSkipExistingCodes] = useState(true)
@@ -705,13 +707,82 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   )
 
   const parseExcelFile = async (file: File) => {
-    if (!/\.(xlsx|xls|csv)$/i.test(file.name)) {
-      notify('err', 'Lütfen .xlsx, .xls veya .csv dosyası seçiniz.')
+    if (!/\.(xlsx|xls|csv|pdf)$/i.test(file.name)) {
+      notify('err', 'Lütfen .xlsx, .xls, .csv veya .pdf dosyası seçiniz.')
       return
     }
     setParsingFile(true)
+    setParsingStatus('')
     try {
       const buffer = await file.arrayBuffer()
+
+      // ── PDF Tablo Okuma (Tamamen Tarayıcı İçi, 0 Maliyet) ──
+      if (/\.pdf$/i.test(file.name)) {
+        setParsingStatus('PDF dosyası hazırlanıyor...')
+        const pdfRes = await extractPdfTableRows(buffer, (p, total) => {
+          setParsingStatus(`PDF okunuyor (Sayfa ${p}/${total})...`)
+        })
+
+        if (pdfRes.totalTextItems === 0 || pdfRes.rows.length === 0) {
+          notify(
+            'err',
+            "Bu PDF'te seçilebilir metin bulunamadı (taranmış resim olabilir). Lütfen metin tabanlı tablo PDF veya Excel (.xlsx) dosyası yükleyin."
+          )
+          return
+        }
+
+        const baseName = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || 'PDF Liste'
+        const detectedIdx = detectHeaderRow(pdfRes.rows)
+        const headers = (pdfRes.rows[detectedIdx] || []).map((c) => String(c ?? '').trim())
+        const mapped = autoMapColumns(headers)
+        const imageColIdx = detectImageColumn(headers)
+        const suggestedBrand = cleanBrandFromSheetName(baseName)
+
+        const newConfigs = new Map<string, SheetConfig>()
+        newConfigs.set(baseName, {
+          rawRows: pdfRes.rows,
+          headerRowIdx: detectedIdx,
+          colMap: mapped,
+          imageColIdx,
+          suggestedBrand,
+          isCover: false,
+          embeddedImageCount: 0,
+        })
+
+        embeddedImagesRef.current = null
+        setEmbeddedTotalPlacements(0)
+        setExtractEmbeddedPhotos(false)
+        sheetConfigsRef.current = newConfigs
+        setSheetNames([baseName])
+        setSelectedSheets(new Set([baseName]))
+        setSheetRev((v) => v + 1)
+        setActiveSheet(baseName)
+        setRawRows(pdfRes.rows)
+        setHeaderRowIdx(detectedIdx)
+        setColMap(mapped)
+        setUseSheetNameAsBrand(mapped.marka === null && Boolean(suggestedBrand))
+        setPrependBrandToName(
+          mapped.urun_adi !== null &&
+            normalizeModelHeaderCheck(headers[mapped.urun_adi]) &&
+            mapped.marka === null &&
+            Boolean(suggestedBrand)
+        )
+        setFixedBrand('')
+        setDealerDiscountPct('')
+        setSkipDividerRows(true)
+        setExcelFileName(file.name)
+        setTedarikciAdi(baseName.slice(0, 60))
+
+        notify(
+          'ok',
+          `PDF okundu (${pdfRes.pageCount} sayfa, ${pdfRes.rows.length} satır — ${
+            pdfRes.usedGridMode ? 'Tablo Çizgileri Algılandı' : 'Metin Hizalama Modu'
+          }).`
+        )
+        return
+      }
+
+      setParsingStatus('Excel dosyası ve gömülü görseller okunuyor...')
       const [XLSX, embedded] = await Promise.all([
         import('xlsx'),
         extractXlsxEmbeddedImages(buffer),
@@ -800,9 +871,10 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       const baseName = file.name.replace(/\.(xlsx|xls|csv)$/i, '').replace(/[_-]+/g, ' ').trim()
       setTedarikciAdi(baseName.slice(0, 60))
     } catch (e: any) {
-      notify('err', `Excel okunamadı: ${e?.message || 'Bilinmeyen hata'}`)
+      notify('err', `Dosya okunamadı: ${e?.message || 'Bilinmeyen hata'}`)
     } finally {
       setParsingFile(false)
+      setParsingStatus('')
     }
   }
 
@@ -1856,7 +1928,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
               {parsingFile ? (
                 <>
                   <Loader2 size={16} className="animate-spin text-emerald-400" />
-                  Excel dosyası ve gömülü görseller okunuyor...
+                  {parsingStatus || 'Dosya okunuyor...'}
                 </>
               ) : excelFileName ? (
                 <>
@@ -1878,16 +1950,16 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                   )}
                 </>
               ) : (
-                'Firma Excel listesini (.xlsx, .xls, .csv) buraya sürükleyin veya tıklayın'
+                'Excel (.xlsx, .xls, .csv) veya Tablo PDF (.pdf) dosyasını buraya sürükleyin veya tıklayın'
               )}
             </p>
             <p className="text-xs text-white/40 mt-1">
-              Ürün Kodu, Marka, Ürün Adı, Açıklama, Liste Fiyatı ve Bayi Fiyatı otomatik algılanır. Markalar büyük/küçük harf duyarsız birleştirilir.
+              Ürün Kodu, Marka, Ürün Adı, Açıklama, Liste Fiyatı ve Bayi Fiyatı otomatik algılanır. Markalar büyük/küçük harf duyarsız birleştirilir. (Tablo çizgili PDF&apos;ler sıfır maliyetle tarayıcıda okunur.)
             </p>
             <input
               ref={excelInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv"
+              accept=".xlsx,.xls,.csv,.pdf"
               className="hidden"
               disabled={importing || parsingFile}
               onChange={(e) => {
