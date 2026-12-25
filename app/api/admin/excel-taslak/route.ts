@@ -198,6 +198,7 @@ function revalidateCatalog() {
   try {
     revalidatePath('/')
     revalidatePath('/urunler')
+    revalidatePath('/urunler', 'layout')
     revalidateTag('products')
   } catch {}
 }

@@ -325,6 +325,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   const [edTip, setEdTip] = useState<CategoryNode | null>(null)
   const [edPhotos, setEdPhotos] = useState<string[]>([])
   const [newPhotos, setNewPhotos] = useState<NewPhotoEntry[]>([])
+  const [coverNewPreview, setCoverNewPreview] = useState<string | null>(null)
   const [edUpdateExisting, setEdUpdateExisting] = useState(true)
   const [suggestedImages, setSuggestedImages] = useState<string[]>([])
   const [isScraping, setIsScraping] = useState(false)
@@ -1447,6 +1448,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       })
       return []
     })
+    setCoverNewPreview(null)
   }, [])
 
   const closeEditModal = useCallback(() => {
@@ -1475,6 +1477,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     setEdAlt(cats.alt)
     setEdTip(cats.tip)
     setEdPhotos(Array.isArray(item.fotograflar) ? item.fotograflar : [])
+    setCoverNewPreview(null)
     setSuggestedImages([])
     setEdUpdateExisting(true)
     setModalErr('')
@@ -1548,20 +1551,51 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   }
 
   const uploadPendingPhotos = async (): Promise<string[]> => {
-    const uploaded: string[] = []
+    const uploaded: Array<{ preview: string; url: string }> = []
     for (const entry of newPhotos) {
       const isWebp = entry.file.type === 'image/webp' || entry.file.name.toLowerCase().endsWith('.webp')
       const ext = isWebp ? 'webp' : 'jpg'
       const path = `urunler/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`
-      const { error } = await supabase.storage.from('urun-fotograflari').upload(path, entry.file, {
-        contentType: isWebp ? 'image/webp' : entry.file.type || 'image/jpeg',
-      })
-      if (!error) {
-        const { data } = supabase.storage.from('urun-fotograflari').getPublicUrl(path)
-        uploaded.push(data.publicUrl)
+
+      let publicUrl: string | null = null
+      let lastErr: string | null = null
+      for (let upTry = 0; upTry < 2; upTry++) {
+        try {
+          const { error } = await withTimeout<{ error: { message?: string } | null }>(
+            supabase.storage.from('urun-fotograflari').upload(path, entry.file, {
+              contentType: isWebp ? 'image/webp' : entry.file.type || 'image/jpeg',
+            }),
+            20000,
+            'Fotoğraf yükleme'
+          )
+          if (!error) {
+            const { data } = supabase.storage.from('urun-fotograflari').getPublicUrl(path)
+            publicUrl = data.publicUrl
+            break
+          }
+          lastErr = error.message || 'Yükleme hatası'
+        } catch (err: any) {
+          lastErr = err?.message || 'Bağlantı hatası'
+        }
+        if (upTry === 0) await sleep(600)
+      }
+
+      if (!publicUrl) {
+        throw new Error(
+          `Fotoğraf yüklenemedi (${entry.file.name}): ${lastErr || 'Bağlantı hatası'}. Lütfen tekrar deneyin.`
+        )
+      }
+      uploaded.push({ preview: entry.preview, url: publicUrl })
+    }
+
+    if (coverNewPreview) {
+      const coverItem = uploaded.find((u) => u.preview === coverNewPreview)
+      if (coverItem) {
+        const otherUrls = uploaded.filter((u) => u.preview !== coverNewPreview).map((u) => u.url)
+        return [coverItem.url, ...edPhotos, ...otherUrls]
       }
     }
-    return [...edPhotos, ...uploaded]
+    return [...edPhotos, ...uploaded.map((u) => u.url)]
   }
 
   const handleSaveDraftOnly = async () => {
@@ -3045,19 +3079,20 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                         className="relative aspect-square rounded-xl overflow-hidden border border-white/10 group bg-black/30"
                       >
                         <img src={url} alt="" className="w-full h-full object-cover" />
-                        {idx === 0 ? (
+                        {!coverNewPreview && idx === 0 ? (
                           <span className="absolute bottom-1 left-1 text-[9px] font-bold bg-black/80 text-white px-1.5 py-0.5 rounded">
                             Kapak
                           </span>
                         ) : (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setCoverNewPreview(null)
                               setEdPhotos((p) => {
                                 const target = p[idx]
                                 return [target, ...p.filter((_, i) => i !== idx)]
                               })
-                            }
+                            }}
                             className="absolute bottom-1 left-1 text-[9px] font-bold bg-black/80 hover:bg-brand-red text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity"
                           >
                             Kapak Yap
@@ -3072,35 +3107,51 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                         </button>
                       </div>
                     ))}
-                    {newPhotos.map((entry, idx) => (
-                      <div
-                        key={entry.preview}
-                        className="relative aspect-square rounded-xl overflow-hidden border border-emerald-500/40 group bg-black/30"
-                      >
-                        <img src={entry.preview} alt="" className="w-full h-full object-cover" />
-                        {edPhotos.length === 0 && idx === 0 && (
-                          <span className="absolute bottom-1 left-1 text-[9px] font-bold bg-black/80 text-white px-1.5 py-0.5 rounded">
-                            Kapak
-                          </span>
-                        )}
-                        {entry.compressing ? (
-                          <div className="absolute inset-0 bg-black/70 flex items-center justify-center">
-                            <Loader2 size={16} className="animate-spin text-brand-red" />
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              URL.revokeObjectURL(entry.preview)
-                              setNewPhotos((p) => p.filter((x) => x.preview !== entry.preview))
-                            }}
-                            className="absolute top-1 right-1 w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                          >
-                            <X size={12} />
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                    {newPhotos.map((entry, idx) => {
+                      const isCover =
+                        coverNewPreview === entry.preview ||
+                        (!coverNewPreview && edPhotos.length === 0 && idx === 0)
+                      return (
+                        <div
+                          key={entry.preview}
+                          className="relative aspect-square rounded-xl overflow-hidden border border-emerald-500/40 group bg-black/30"
+                        >
+                          <img src={entry.preview} alt="" className="w-full h-full object-cover" />
+                          {isCover ? (
+                            <span className="absolute bottom-1 left-1 text-[9px] font-bold bg-black/80 text-white px-1.5 py-0.5 rounded">
+                              Kapak
+                            </span>
+                          ) : (
+                            !entry.compressing && (
+                              <button
+                                type="button"
+                                onClick={() => setCoverNewPreview(entry.preview)}
+                                className="absolute bottom-1 left-1 text-[9px] font-bold bg-black/80 hover:bg-brand-red text-white px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity"
+                              >
+                                Kapak Yap
+                              </button>
+                            )
+                          )}
+                          {entry.compressing ? (
+                            <div className="absolute inset-0 bg-black/70 flex items-center justify-center">
+                              <Loader2 size={16} className="animate-spin text-brand-red" />
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                URL.revokeObjectURL(entry.preview)
+                                setCoverNewPreview((cur) => (cur === entry.preview ? null : cur))
+                                setNewPhotos((p) => p.filter((x) => x.preview !== entry.preview))
+                              }}
+                              className="absolute top-1 right-1 w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
 
