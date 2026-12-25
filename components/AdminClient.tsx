@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, useCallback } from 'react'
 import { createClient } from '@/lib/supabase'
 import { LogOut, Package, Users, FileText, ShoppingBag, LayoutDashboard, Layers, Database, Mail, Hammer, Tablet, Wallet, FileSpreadsheet } from 'lucide-react'
 import Link from 'next/link'
@@ -71,8 +71,28 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
   const [bekleyenProje, setBekleyenProje] = useState(0)
   const [bekleyenExcel, setBekleyenExcel] = useState(0)
   const supabase = useRef(createClient()).current
+  const onSuccessRef = useRef(onSuccess)
+  useEffect(() => {
+    onSuccessRef.current = onSuccess
+  }, [onSuccess])
 
-  const checkAdmin = async (userId: string): Promise<boolean> => {
+  const loadCounts = useCallback(async () => {
+    const { count: siparisCount } = await supabase.from('siparisler').select('id', { count: 'exact', head: true }).eq('durum', 'beklemede')
+    setBekleyenSiparis(siparisCount || 0)
+
+    const { count: projeCount } = await supabase.from('proje_talepleri').select('id', { count: 'exact', head: true }).eq('durum', 'yeni')
+    setBekleyenProje(projeCount || 0)
+
+    try {
+      const { count: excelCount, error: excelErr } = await supabase
+        .from('excel_urun_taslaklari')
+        .select('id', { count: 'exact', head: true })
+        .eq('durum', 'beklemede')
+      if (!excelErr) setBekleyenExcel(excelCount || 0)
+    } catch {}
+  }, [supabase])
+
+  const checkAdmin = useCallback(async (userId: string): Promise<boolean> => {
     try {
       const { data, error } = await supabase
         .from('site_admins')
@@ -87,9 +107,9 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
     } catch {
       return false
     }
-  }
+  }, [supabase])
 
-  const verifySession = async (session: Session | null) => {
+  const verifySession = useCallback(async (session: Session | null) => {
     if (!session?.user) {
       setUser(null)
       setLoading(false)
@@ -98,7 +118,7 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
 
     const isAdmin = await checkAdmin(session.user.id)
     if (isAdmin) {
-      setUser(session.user)
+      setUser((prev) => (prev?.id === session.user.id ? prev : session.user))
       setAuthError(null)
       loadCounts()
     } else {
@@ -107,37 +127,35 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
       setAuthError('Bu hesap yönetici yetkisine sahip değildir.')
     }
     setLoading(false)
-  }
+  }, [checkAdmin, loadCounts, supabase])
 
   useEffect(() => {
     supabase.auth.getSession().then((response: any) => {
       verifySession(response.data?.session)
     })
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event: AuthChangeEvent, session: Session | null) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
+      if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
+        return
+      }
       verifySession(session).then(() => {
-        if (session && onSuccess) onSuccess() 
+        if (event === 'SIGNED_IN' && session) {
+          onSuccessRef.current?.()
+        }
       })
     })
 
     return () => subscription.unsubscribe()
-  }, [onSuccess])
+  }, [supabase, verifySession])
 
-  const loadCounts = async () => {
-    const { count: siparisCount } = await supabase.from('siparisler').select('id', { count: 'exact', head: true }).eq('durum', 'beklemede')
-    setBekleyenSiparis(siparisCount || 0)
+  const handleExcelPublished = useCallback(() => {
+    setRefreshTrigger(prev => prev + 1)
+    loadCounts()
+  }, [loadCounts])
 
-    const { count: projeCount } = await supabase.from('proje_talepleri').select('id', { count: 'exact', head: true }).eq('durum', 'yeni')
-    setBekleyenProje(projeCount || 0)
-
-    try {
-      const { count: excelCount, error: excelErr } = await supabase
-        .from('excel_urun_taslaklari')
-        .select('id', { count: 'exact', head: true })
-        .eq('durum', 'beklemede')
-      if (!excelErr) setBekleyenExcel(excelCount || 0)
-    } catch {}
-  }
+  const handleExcelPendingChange = useCallback((n: number) => {
+    setBekleyenExcel(n)
+  }, [])
 
   const handleLogout = async () => {
     await supabase.auth.signOut()
@@ -290,11 +308,8 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
 
         {activeTab === 'excel' && (
           <AdminExcelImporter
-            onPublished={() => {
-              setRefreshTrigger(prev => prev + 1)
-              loadCounts()
-            }}
-            onPendingCountChange={(n) => setBekleyenExcel(n)}
+            onPublished={handleExcelPublished}
+            onPendingCountChange={handleExcelPendingChange}
           />
         )}
 

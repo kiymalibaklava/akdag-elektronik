@@ -128,13 +128,13 @@ function matchField(header: string): keyof ColumnMapping | null {
 }
 
 /**
- * Excel sayfasındaki ilk 15 satırı tarar; en çok tanınan başlık sütunu içeren satır indeksini döner.
+ * Excel sayfasındaki ilk 30 satırı tarar; en çok tanınan başlık sütunu içeren satır indeksini döner.
  * (Firmaların üstte logo / tarih / başlık bıraktığı listelerde otomatik doğru satırı bulur.)
  */
 export function detectHeaderRow(rows: unknown[][]): number {
   let bestRow = 0
   let bestScore = 0
-  const maxScan = Math.min(rows.length, 15)
+  const maxScan = Math.min(rows.length, 30)
 
   for (let i = 0; i < maxScan; i++) {
     const row = rows[i]

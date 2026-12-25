@@ -8,6 +8,17 @@ import { buildBrandIndex, resolveCanonicalBrand } from '@/lib/brand-normalizer'
 import { generateProductSlug } from '@/lib/excel-parser'
 import { normalizeParaBirimi } from '@/lib/kur'
 
+export const dynamic = 'force-dynamic'
+export const maxDuration = 60
+
+function chunkArray<T>(arr: T[], size = 60): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < arr.length; i += size) {
+    out.push(arr.slice(i, i + size))
+  }
+  return out
+}
+
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!,
@@ -248,21 +259,23 @@ export async function GET(request: Request) {
   >()
 
   if (lookupVariants.length > 0) {
-    const { data: matched } = await supabaseAdmin
-      .from('urunler')
-      .select('id, ad, model_kodu, fiyat, para_birimi, fotograflar')
-      .in('model_kodu', lookupVariants)
+    for (const part of chunkArray(lookupVariants, 60)) {
+      const { data: matched } = await supabaseAdmin
+        .from('urunler')
+        .select('id, ad, model_kodu, fiyat, para_birimi, fotograflar')
+        .in('model_kodu', part)
 
-    for (const m of matched || []) {
-      const k = String(m.model_kodu || '').trim().toUpperCase()
-      if (!k) continue
-      existingByCode.set(k, {
-        id: m.id,
-        ad: m.ad,
-        fiyat: m.fiyat ?? null,
-        para_birimi: m.para_birimi ?? null,
-        foto_sayisi: Array.isArray(m.fotograflar) ? m.fotograflar.length : 0,
-      })
+      for (const m of matched || []) {
+        const k = String(m.model_kodu || '').trim().toUpperCase()
+        if (!k) continue
+        existingByCode.set(k, {
+          id: m.id,
+          ad: m.ad,
+          fiyat: m.fiyat ?? null,
+          para_birimi: m.para_birimi ?? null,
+          foto_sayisi: Array.isArray(m.fotograflar) ? m.fotograflar.length : 0,
+        })
+      }
     }
   }
 
@@ -349,13 +362,15 @@ export async function POST(request: Request) {
         )
         const variants = Array.from(new Set(incomingCodes.flatMap((c) => [c, c.toUpperCase(), c.toLowerCase()])))
         if (variants.length > 0) {
-          const { data: dupRows } = await supabaseAdmin
-            .from('excel_urun_taslaklari')
-            .select('urun_kodu')
-            .eq('durum', 'beklemede')
-            .in('urun_kodu', variants)
-          for (const dr of dupRows || []) {
-            if (dr.urun_kodu) existingDraftCodes.add(String(dr.urun_kodu).trim().toUpperCase())
+          for (const part of chunkArray(variants, 60)) {
+            const { data: dupRows } = await supabaseAdmin
+              .from('excel_urun_taslaklari')
+              .select('urun_kodu')
+              .eq('durum', 'beklemede')
+              .in('urun_kodu', part)
+            for (const dr of dupRows || []) {
+              if (dr.urun_kodu) existingDraftCodes.add(String(dr.urun_kodu).trim().toUpperCase())
+            }
           }
         }
       }
@@ -513,18 +528,20 @@ export async function POST(request: Request) {
         )
         const variants = Array.from(new Set(codes.flatMap((c) => [c, c.toUpperCase(), c.toLowerCase()])))
         if (variants.length > 0) {
-          const { data: existingRows } = await supabaseAdmin
-            .from('urunler')
-            .select('id, model_kodu, fotograflar, slug')
-            .in('model_kodu', variants)
-          for (const ex of existingRows || []) {
-            const k = String(ex.model_kodu || '').trim().toUpperCase()
-            if (k) existingByCode.set(k, { id: ex.id, fotograflar: ex.fotograflar, slug: ex.slug })
+          for (const part of chunkArray(variants, 60)) {
+            const { data: existingRows } = await supabaseAdmin
+              .from('urunler')
+              .select('id, model_kodu, fotograflar, slug')
+              .in('model_kodu', part)
+            for (const ex of existingRows || []) {
+              const k = String(ex.model_kodu || '').trim().toUpperCase()
+              if (k) existingByCode.set(k, { id: ex.id, fotograflar: ex.fotograflar, slug: ex.slug })
+            }
           }
         }
       }
 
-      // 2) Aday slug çakışmalarını tek sorguda ön-yükle (N+1 yok!)
+      // 2) Aday slug çakışmalarını güvenli parçalarda ön-yükle (N+1 ve URL limiti yok!)
       const candidateSlugs = new Set<string>()
       for (const draft of targets) {
         const base = generateProductSlug(String(draft.urun_adi || '')) || 'urun'
@@ -537,12 +554,14 @@ export async function POST(request: Request) {
       }
       const usedSlugs = new Map<string, string>() // slug -> owner product id
       if (candidateSlugs.size > 0) {
-        const { data: slugRows } = await supabaseAdmin
-          .from('urunler')
-          .select('id, slug')
-          .in('slug', Array.from(candidateSlugs))
-        for (const sr of slugRows || []) {
-          if (sr.slug) usedSlugs.set(sr.slug, sr.id)
+        for (const part of chunkArray(Array.from(candidateSlugs), 60)) {
+          const { data: slugRows } = await supabaseAdmin
+            .from('urunler')
+            .select('id, slug')
+            .in('slug', part)
+          for (const sr of slugRows || []) {
+            if (sr.slug) usedSlugs.set(sr.slug, sr.id)
+          }
         }
       }
 

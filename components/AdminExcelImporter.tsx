@@ -148,6 +148,41 @@ function normalizeModelHeaderCheck(header: unknown): boolean {
   return s === 'model' || s.startsWith('model ')
 }
 
+function columnIndexToLetter(idx: number): string {
+  let n = idx + 1
+  let out = ''
+  while (n > 0) {
+    const rem = (n - 1) % 26
+    out = String.fromCharCode(65 + rem) + out
+    n = Math.floor((n - 1) / 26)
+  }
+  return out
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} zaman aşımına uğradı`)), ms)
+  })
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
+
+async function parseJsonSafe(res: Response): Promise<any> {
+  const text = await res.text()
+  if (!text) return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    return { error: `Sunucudan beklenmeyen yanıt alındı (HTTP ${res.status}).` }
+  }
+}
+
 interface NewPhotoEntry {
   file: File
   preview: string
@@ -210,6 +245,8 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [total, setTotal] = useState(0)
+  const [reloadKey, setReloadKey] = useState(0)
+  const [pendingMetaReload, setPendingMetaReload] = useState(true)
 
   // Çoklu seçim & toplu işlem
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -250,6 +287,25 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   } | null>(null)
   const excelInputRef = useRef<HTMLInputElement | null>(null)
   const metaLoadedRef = useRef(false)
+  const loadAbortRef = useRef<AbortController | null>(null)
+  const loadSeqRef = useRef(0)
+  const hasAutoSwitchedRef = useRef(false)
+  const onPublishedRef = useRef(onPublished)
+  const onPendingCountChangeRef = useRef(onPendingCountChange)
+  const searchFirstRenderRef = useRef(true)
+
+  useEffect(() => {
+    onPublishedRef.current = onPublished
+  }, [onPublished])
+  useEffect(() => {
+    onPendingCountChangeRef.current = onPendingCountChange
+  }, [onPendingCountChange])
+
+  useEffect(() => {
+    return () => {
+      loadAbortRef.current?.abort()
+    }
+  }, [])
 
   // Düzenleme / Fotoğraf / Yayınlama Modal state
   const [editing, setEditing] = useState<DraftItem | null>(null)
@@ -292,15 +348,88 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     } catch {}
   }, [])
 
-  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession()
-    return {
-      'Content-Type': 'application/json',
-      ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+  const getAuthHeaders = useCallback(async (forceRefresh = false): Promise<Record<string, string>> => {
+    try {
+      if (forceRefresh) {
+        const { data } = await supabase.auth.refreshSession()
+        return {
+          'Content-Type': 'application/json',
+          ...(data?.session?.access_token ? { Authorization: `Bearer ${data.session.access_token}` } : {}),
+        }
+      }
+      const {
+        data: { session },
+      } = await supabase.auth.getSession()
+      return {
+        'Content-Type': 'application/json',
+        ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+      }
+    } catch {
+      return { 'Content-Type': 'application/json' }
     }
   }, [supabase])
+
+  const fetchApiWithRetry = useCallback(
+    async (
+      url: string,
+      buildInit: (headers: Record<string, string>) => RequestInit,
+      opts?: { retries?: number; timeoutMs?: number; externalSignal?: AbortSignal }
+    ): Promise<{ res: Response; json: any }> => {
+      const retries = opts?.retries ?? 3
+      const timeoutMs = opts?.timeoutMs ?? 30000
+      let refreshedAuth = false
+      let lastError: unknown = null
+
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        if (opts?.externalSignal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        const controller = new AbortController()
+        const onExternalAbort = () => controller.abort()
+        opts?.externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
+        const timer = setTimeout(() => controller.abort(), timeoutMs)
+
+        try {
+          const headers = await getAuthHeaders(false)
+          const init = buildInit(headers)
+          const res = await fetch(url, { ...init, signal: controller.signal })
+
+          if (res.status === 401 && !refreshedAuth && attempt < retries) {
+            refreshedAuth = true
+            const freshHeaders = await getAuthHeaders(true)
+            const retryRes = await fetch(url, { ...buildInit(freshHeaders), signal: controller.signal })
+            const retryJson = await parseJsonSafe(retryRes)
+            return { res: retryRes, json: retryJson }
+          }
+
+          if ([429, 502, 503, 504].includes(res.status) && attempt < retries) {
+            await sleep(attempt === 0 ? 700 : 1500)
+            continue
+          }
+
+          const json = await parseJsonSafe(res)
+          return { res, json }
+        } catch (err: any) {
+          if (opts?.externalSignal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError')
+          }
+          lastError = err
+          if (attempt < retries) {
+            await sleep(attempt === 0 ? 700 : 1500)
+            continue
+          }
+        } finally {
+          clearTimeout(timer)
+          opts?.externalSignal?.removeEventListener('abort', onExternalAbort)
+        }
+      }
+
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Sunucuya bağlanılamadı. Lütfen tekrar deneyin.')
+    },
+    [getAuthHeaders]
+  )
 
   const loadDrafts = useCallback(
     async (opts?: {
@@ -309,13 +438,17 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       overridePage?: number
       includeMeta?: boolean
     }): Promise<DraftItem[]> => {
+      loadAbortRef.current?.abort()
+      const controller = new AbortController()
+      loadAbortRef.current = controller
+      const seq = ++loadSeqRef.current
+
       setLoading(true)
       try {
-        const headers = await getAuthHeaders()
         const pId = opts?.overrideParti !== undefined ? opts.overrideParti : selectedPartiId
         const dFilter = opts?.overrideDurum !== undefined ? opts.overrideDurum : durumFilter
         const pg = opts?.overridePage !== undefined ? opts.overridePage : page
-        const needMeta = opts?.includeMeta !== undefined ? opts.includeMeta : !metaLoadedRef.current
+        const needMeta = opts?.includeMeta !== undefined ? opts.includeMeta : !metaLoadedRef.current || pendingMetaReload
 
         const params = new URLSearchParams({
           durum: dFilter,
@@ -327,17 +460,20 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         if (markaFilter) params.set('marka', markaFilter)
         if (searchQuery) params.set('search', searchQuery)
 
-        const res = await fetch(`/api/admin/excel-taslak?${params.toString()}`, { headers })
-        const json = await res.json()
+        const { res, json } = await fetchApiWithRetry(
+          `/api/admin/excel-taslak?${params.toString()}`,
+          (headers) => ({ method: 'GET', headers }),
+          { retries: 2, timeoutMs: 25000, externalSignal: controller.signal }
+        )
+
+        if (seq !== loadSeqRef.current) return []
 
         if (res.status === 503 && json.migrationRequired) {
           setMigrationRequired(true)
-          setLoading(false)
           return []
         }
         if (!res.ok) {
           notify('err', json.error || 'Taslaklar yüklenemedi.')
-          setLoading(false)
           return []
         }
 
@@ -348,10 +484,11 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         setTotalPages(json.totalPages || 1)
         if (needMeta) {
           metaLoadedRef.current = true
+          setPendingMetaReload(false)
           if (json.partiler) setPartiler(json.partiler)
           if (json.counts) {
             setCounts(json.counts)
-            onPendingCountChange?.(json.counts.beklemede || 0)
+            onPendingCountChangeRef.current?.(json.counts.beklemede || 0)
           }
           if (json.markalar) setDraftBrands(json.markalar)
           if (json.existingBrands) setExistingBrands(json.existingBrands)
@@ -359,6 +496,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         setSelectedIds(new Set())
 
         if (
+          !hasAutoSwitchedRef.current &&
           needMeta &&
           !pId &&
           !searchQuery &&
@@ -367,20 +505,32 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
           (json.partiler || []).length === 0 &&
           (json.counts?.hepsi || 0) === 0
         ) {
+          hasAutoSwitchedRef.current = true
           setView('upload')
+        } else if (needMeta) {
+          hasAutoSwitchedRef.current = true
         }
         return freshItems
-      } catch {
-        notify('err', 'Sunucuya bağlanılamadı.')
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || seq !== loadSeqRef.current) {
+          return []
+        }
+        notify('err', 'Sunucuya bağlanılamadı. Bağlantınızı kontrol edip Yenile tuşuna basın.')
         return []
       } finally {
-        setLoading(false)
+        if (seq === loadSeqRef.current) {
+          setLoading(false)
+        }
       }
     },
-    [getAuthHeaders, selectedPartiId, durumFilter, page, markaFilter, searchQuery, notify, onPendingCountChange]
+    [fetchApiWithRetry, selectedPartiId, durumFilter, page, markaFilter, searchQuery, pendingMetaReload, notify]
   )
 
   useEffect(() => {
+    if (searchFirstRenderRef.current) {
+      searchFirstRenderRef.current = false
+      return
+    }
     const t = setTimeout(() => {
       setSearchQuery(searchInput)
       setPage(1)
@@ -390,7 +540,8 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
 
   useEffect(() => {
     loadDrafts()
-  }, [loadDrafts])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPartiId, durumFilter, page, markaFilter, searchQuery, reloadKey])
 
   // ── Excel Parsing ────────────────────────────────────────
   const updateActiveSheetConfig = useCallback(
@@ -646,7 +797,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       setSkipDividerRows(true)
       setExcelFileName(file.name)
       const baseName = file.name.replace(/\.(xlsx|xls|csv)$/i, '').replace(/[_-]+/g, ' ').trim()
-      if (!tedarikciAdi) setTedarikciAdi(baseName.slice(0, 60))
+      setTedarikciAdi(baseName.slice(0, 60))
     } catch (e: any) {
       notify('err', `Excel okunamadı: ${e?.message || 'Bilinmeyen hata'}`)
     } finally {
@@ -654,11 +805,50 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     }
   }
 
+  const clearSelectedExcel = () => {
+    if (importing) return
+    sheetConfigsRef.current = new Map()
+    embeddedImagesRef.current = null
+    setEmbeddedTotalPlacements(0)
+    setSelectedSheets(new Set())
+    setRawRows([])
+    setExcelFileName('')
+    setTedarikciAdi('')
+    setSheetNames([])
+    setActiveSheet('')
+    setColMap({ ...EMPTY_COL_MAP })
+    setHeaderRowIdx(0)
+    setSheetRev((v) => v + 1)
+  }
+
+  const applyMappingToAllSheets = () => {
+    if (!activeSheet || sheetNames.length <= 1) return
+    const src = sheetConfigsRef.current.get(activeSheet)
+    if (!src) return
+    let updatedCount = 0
+    for (const sn of sheetNames) {
+      if (sn === activeSheet) continue
+      const cfg = sheetConfigsRef.current.get(sn)
+      if (!cfg) continue
+      sheetConfigsRef.current.set(sn, {
+        ...cfg,
+        headerRowIdx: src.headerRowIdx,
+        colMap: { ...src.colMap },
+        imageColIdx: src.imageColIdx,
+      })
+      updatedCount += 1
+    }
+    setSheetRev((v) => v + 1)
+    notify('ok', `"${activeSheet}" eşleştirmesi ${updatedCount} diğer sekmeye uygulandı.`)
+  }
+
   const handleSheetChange = (sheetName: string) => {
+    if (importing) return
     syncActiveSheetState(sheetName)
   }
 
   const toggleSheetSelected = (sheetName: string) => {
+    if (importing) return
     setSelectedSheets((prev) => {
       const next = new Set(prev)
       if (next.has(sheetName)) next.delete(sheetName)
@@ -668,6 +858,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   }
 
   const handleHeaderRowChange = (nextIdx: number) => {
+    if (importing) return
     setHeaderRowIdx(nextIdx)
     const headers = (rawRows[nextIdx] || []).map((c) => String(c ?? '').trim())
     const nextMap = autoMapColumns(headers)
@@ -677,6 +868,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   }
 
   const handleColMapChange = (field: keyof ColumnMapping, value: number | null) => {
+    if (importing) return
     setColMap((prev) => {
       const next = { ...prev, [field]: value }
       updateActiveSheetConfig({ colMap: next })
@@ -685,11 +877,21 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   }
 
   const headerOptions = useMemo(() => {
-    const row = rawRows[headerRowIdx] || []
-    return row.map((c, idx) => ({
-      idx,
-      label: String(c ?? '').trim() || `Sütun ${idx + 1}`,
-    }))
+    const headerRow = rawRows[headerRowIdx] || []
+    let maxCols = headerRow.length
+    const sampleEnd = Math.min(rawRows.length, headerRowIdx + 12)
+    for (let i = headerRowIdx + 1; i < sampleEnd; i++) {
+      const r = rawRows[i]
+      if (Array.isArray(r) && r.length > maxCols) maxCols = r.length
+    }
+    return Array.from({ length: maxCols }, (_, idx) => {
+      const title = String(headerRow[idx] ?? '').trim()
+      const colLetter = columnIndexToLetter(idx)
+      return {
+        idx,
+        label: title ? `${colLetter}: ${title}` : `${colLetter} (Sütun ${idx + 1})`,
+      }
+    })
   }, [rawRows, headerRowIdx])
 
   const parsedDiscountPct = useMemo(() => {
@@ -912,7 +1114,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
           setImportProgress({ stage: 'photos', done: 0, total: uniqueMedia.length })
           let donePhotos = 0
           let cursor = 0
-          const concurrency = 4
+          const concurrency = 3
 
           const worker = async () => {
             while (cursor < uniqueMedia.length) {
@@ -927,35 +1129,51 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                 )
                 let uploadFile: File = origFile
                 try {
-                  const compressedBlob = await imageCompression(origFile, {
-                    maxSizeMB: 0.25,
-                    maxWidthOrHeight: 1200,
-                    useWebWorker: true,
-                    fileType: 'image/webp',
-                    initialQuality: 0.82,
-                  })
+                  // useWebWorker: false -> CDN'den harici worker script indirmeye çalışıp donmasını önler
+                  const compressedBlob = await withTimeout(
+                    imageCompression(origFile, {
+                      maxSizeMB: 0.25,
+                      maxWidthOrHeight: 1200,
+                      useWebWorker: false,
+                      fileType: 'image/webp',
+                      initialQuality: 0.82,
+                    }),
+                    10000,
+                    'Görsel sıkıştırma'
+                  )
                   uploadFile = new File([compressedBlob], `excel-${Date.now()}.webp`, {
                     type: 'image/webp',
                   })
                 } catch {
-                  // Sıkıştırma başarısız olursa orijinal dosyayla devam et
+                  // Sıkıştırma başarısız veya zaman aşımı olursa orijinal dosyayla devam et
                 }
                 const isWebp =
                   uploadFile.type === 'image/webp' ||
                   uploadFile.name.toLowerCase().endsWith('.webp')
                 const ext = isWebp ? 'webp' : item.ext || 'png'
                 const path = `urunler/excel_${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`
-                const { error } = await supabase.storage
-                  .from('urun-fotograflari')
-                  .upload(path, uploadFile, {
-                    contentType: isWebp ? 'image/webp' : uploadFile.type || 'image/png',
-                  })
-                if (!error) {
-                  const { data } = supabase.storage.from('urun-fotograflari').getPublicUrl(path)
-                  uploadedUrlByMedia.set(item.mediaPath, data.publicUrl)
-                } else {
-                  failedImageCount += 1
+
+                let uploadedOk = false
+                for (let upTry = 0; upTry < 2; upTry++) {
+                  try {
+                    const { error } = await withTimeout<{ error: unknown }>(
+                      supabase.storage.from('urun-fotograflari').upload(path, uploadFile, {
+                        contentType: isWebp ? 'image/webp' : uploadFile.type || 'image/png',
+                      }),
+                      20000,
+                      'Görsel yükleme'
+                    )
+                    if (!error) {
+                      const { data } = supabase.storage.from('urun-fotograflari').getPublicUrl(path)
+                      uploadedUrlByMedia.set(item.mediaPath, data.publicUrl)
+                      uploadedOk = true
+                      break
+                    }
+                  } catch {
+                    if (upTry === 0) await sleep(600)
+                  }
                 }
+                if (!uploadedOk) failedImageCount += 1
               } catch {
                 failedImageCount += 1
               } finally {
@@ -975,7 +1193,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         }
       }
 
-      // 2) Satırları 200'lük parçalarla API'ye gönder
+      // 2) Satırları güvenli 75'lik parçalarla ve otomatik retry ile API'ye gönder
       const payloadRows = collectedRows.map((row) => {
         const photoUrl = row.embeddedImage
           ? uploadedUrlByMedia.get(row.embeddedImage.mediaPath)
@@ -997,31 +1215,33 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       })
 
       setImportProgress({ stage: 'rows', done: 0, total: payloadRows.length })
-      const headers = await getAuthHeaders()
-      const chunkSize = 200
+      const chunkSize = 75
       let partiId: string | null = null
       let insertedTotal = 0
       let skippedDupTotal = 0
 
       for (let i = 0; i < payloadRows.length; i += chunkSize) {
         const chunk = payloadRows.slice(i, i + chunkSize)
-        const res: Response = await fetch('/api/admin/excel-taslak', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            action: 'import',
-            parti_id: partiId,
-            dosya_adi: excelFileName || 'Excel Listesi.xlsx',
-            tedarikci_adi: tedarikciAdi.trim() || null,
-            varsayilan_para_birimi: defaultCurrency,
-            toplam_satir: payloadRows.length,
-            skip_existing_draft_codes: skipExistingCodes,
-            rows: chunk,
+        const { res, json } = await fetchApiWithRetry(
+          '/api/admin/excel-taslak',
+          (headers) => ({
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              action: 'import',
+              parti_id: partiId,
+              dosya_adi: excelFileName || 'Excel Listesi.xlsx',
+              tedarikci_adi: tedarikciAdi.trim() || null,
+              varsayilan_para_birimi: defaultCurrency,
+              toplam_satir: payloadRows.length,
+              skip_existing_draft_codes: skipExistingCodes,
+              rows: chunk,
+            }),
           }),
-        })
-        const json: any = await res.json()
+          { retries: 3, timeoutMs: 30000 }
+        )
         if (!res.ok) {
-          throw new Error(json.error || 'Aktarım sırasında hata oluştu.')
+          throw new Error(json.error || `Aktarım sırasında hata oluştu (HTTP ${res.status}).`)
         }
         partiId = json.parti_id
         insertedTotal += json.inserted ?? chunk.length
@@ -1050,18 +1270,15 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       setSelectedSheets(new Set())
       setRawRows([])
       setExcelFileName('')
+      setTedarikciAdi('')
       setSheetNames([])
       setActiveSheet('')
+      setPendingMetaReload(true)
       setSelectedPartiId(partiId || '')
       setDurumFilter('beklemede')
       setPage(1)
       setView('drafts')
-      await loadDrafts({
-        overrideParti: partiId || '',
-        overrideDurum: 'beklemede',
-        overridePage: 1,
-        includeMeta: true,
-      })
+      setReloadKey((k) => k + 1)
     } catch (e: any) {
       notify('err', e?.message || 'Excel aktarımı başarısız.')
     } finally {
@@ -1093,21 +1310,23 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     }
     setBulkBusy(true)
     try {
-      const headers = await getAuthHeaders()
-      const res = await fetch('/api/admin/excel-taslak', {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({
-          ids: Array.from(selectedIds),
-          bulk_kategori: bulkAna.name,
-          bulk_alt_kategori: bulkAlt?.name || null,
-          bulk_urun_tipi: bulkTip?.name || null,
-        }),
-      })
-      const json = await res.json()
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            ids: Array.from(selectedIds),
+            bulk_kategori: bulkAna.name,
+            bulk_alt_kategori: bulkAlt?.name || null,
+            bulk_urun_tipi: bulkTip?.name || null,
+          }),
+        })
+      )
       if (!res.ok) throw new Error(json.error || 'Kategori atanamadı.')
       notify('ok', `${selectedIds.size} ürüne kategori atandı.`)
-      await loadDrafts({ includeMeta: true })
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
     } catch (e: any) {
       notify('err', e?.message || 'Toplu işlem başarısız.')
     } finally {
@@ -1120,22 +1339,25 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     if (!confirm(`Seçili ${selectedIds.size} taslak ürünü sitede yayınlamak istiyor musunuz? (Kategorisi ve fiyatı hazır olanlar yayınlanır.)`)) return
     setBulkBusy(true)
     try {
-      const headers = await getAuthHeaders()
-      const res = await fetch('/api/admin/excel-taslak', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: 'publish',
-          ids: Array.from(selectedIds),
-          update_if_exists: true,
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'publish',
+            ids: Array.from(selectedIds),
+            update_if_exists: true,
+          }),
         }),
-      })
-      const json = await res.json()
+        { retries: 2, timeoutMs: 55000 }
+      )
       if (!res.ok) throw new Error(json.error || 'Yayınlama başarısız.')
       const skipMsg = json.skipped?.length ? ` (${json.skipped.length} atlandı — kategori/fiyat eksik)` : ''
       notify('ok', `${json.published_count} yeni eklendi, ${json.updated_count} güncellendi${skipMsg}.`)
-      onPublished?.()
-      await loadDrafts({ includeMeta: true })
+      onPublishedRef.current?.()
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
     } catch (e: any) {
       notify('err', e?.message || 'Toplu yayınlama hatası.')
     } finally {
@@ -1147,15 +1369,18 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     if (selectedIds.size === 0) return
     setBulkBusy(true)
     try {
-      const headers = await getAuthHeaders()
-      const res = await fetch('/api/admin/excel-taslak', {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ ids: Array.from(selectedIds), durum: nextStatus }),
-      })
-      if (!res.ok) throw new Error('Durum güncellenemedi.')
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ ids: Array.from(selectedIds), durum: nextStatus }),
+        })
+      )
+      if (!res.ok) throw new Error(json.error || 'Durum güncellenemedi.')
       notify('ok', nextStatus === 'yoksayildi' ? `${selectedIds.size} ürün yoksayıldı.` : `${selectedIds.size} ürün bekleyenlere alındı.`)
-      await loadDrafts({ includeMeta: true })
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
     } catch (e: any) {
       notify('err', e?.message || 'Hata oluştu.')
     } finally {
@@ -1168,15 +1393,18 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     if (!confirm(`Seçili ${selectedIds.size} taslak kalıcı olarak silinsin mi? (Yayındaki ürünlere dokunulmaz.)`)) return
     setBulkBusy(true)
     try {
-      const headers = await getAuthHeaders()
-      const res = await fetch('/api/admin/excel-taslak', {
-        method: 'DELETE',
-        headers,
-        body: JSON.stringify({ ids: Array.from(selectedIds) }),
-      })
-      if (!res.ok) throw new Error('Silme başarısız.')
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'DELETE',
+          headers,
+          body: JSON.stringify({ ids: Array.from(selectedIds) }),
+        })
+      )
+      if (!res.ok) throw new Error(json.error || 'Silme başarısız.')
       notify('ok', `${selectedIds.size} taslak silindi.`)
-      await loadDrafts({ includeMeta: true })
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
     } catch (e: any) {
       notify('err', e?.message || 'Hata oluştu.')
     } finally {
@@ -1187,16 +1415,23 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
   const handleDeleteParti = async (p: PartiRow) => {
     if (!confirm(`"${p.tedarikci_adi || p.dosya_adi}" listesine ait TÜM taslaklar silinsin mi? (Yayına alınmış ürünler sitede kalır.)`)) return
     try {
-      const headers = await getAuthHeaders()
-      const res = await fetch('/api/admin/excel-taslak', {
-        method: 'DELETE',
-        headers,
-        body: JSON.stringify({ parti_id: p.id }),
-      })
-      if (!res.ok) throw new Error('Liste silinemedi.')
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'DELETE',
+          headers,
+          body: JSON.stringify({ parti_id: p.id }),
+        })
+      )
+      if (!res.ok) throw new Error(json.error || 'Liste silinemedi.')
       notify('ok', 'Liste silindi.')
-      if (selectedPartiId === p.id) setSelectedPartiId('')
-      await loadDrafts({ overrideParti: selectedPartiId === p.id ? '' : selectedPartiId, overridePage: 1, includeMeta: true })
+      setPendingMetaReload(true)
+      if (selectedPartiId === p.id) {
+        setSelectedPartiId('')
+        setPage(1)
+      } else {
+        setReloadKey((k) => k + 1)
+      }
     } catch (e: any) {
       notify('err', e?.message || 'Hata oluştu.')
     }
@@ -1255,13 +1490,17 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
       const preview = URL.createObjectURL(file)
       setNewPhotos((p) => [...p, { file, preview, compressing: true }])
       try {
-        const blob = await imageCompression(file, {
-          maxSizeMB: 0.4,
-          maxWidthOrHeight: 1600,
-          useWebWorker: true,
-          fileType: 'image/webp',
-          initialQuality: 0.8,
-        })
+        const blob = await withTimeout(
+          imageCompression(file, {
+            maxSizeMB: 0.4,
+            maxWidthOrHeight: 1600,
+            useWebWorker: false,
+            fileType: 'image/webp',
+            initialQuality: 0.8,
+          }),
+          10000,
+          'Görsel sıkıştırma'
+        )
         const compressed = new File([blob], file.name.replace(/\.[^/.]+$/, '.webp'), {
           type: 'image/webp',
         })
@@ -1331,34 +1570,36 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     setModalErr('')
     try {
       const finalPhotos = await uploadPendingPhotos()
-      const headers = await getAuthHeaders()
-      const res = await fetch('/api/admin/excel-taslak', {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({
-          id: editing.id,
-          urun_adi: edAd.trim(),
-          urun_kodu: edKod.trim() || null,
-          marka: edMarka.trim() || null,
-          aciklama: edAciklama.trim() || null,
-          liste_fiyati: edListe.trim() === '' ? null : Number(edListe),
-          para_birimi: edPb,
-          bayi_fiyati: edBayi.trim() === '' ? null : Number(edBayi),
-          bayi_para_birimi: edBayiPb,
-          stok_adedi: Math.max(0, Math.round(Number(edStok) || 0)),
-          barkod: edBarkod.trim() || null,
-          raf_kodu: edRaf.trim() || null,
-          kategori: edAna?.name || null,
-          alt_kategori: edAlt?.name || null,
-          urun_tipi: edTip?.name || null,
-          fotograflar: finalPhotos,
-        }),
-      })
-      const json = await res.json()
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            id: editing.id,
+            urun_adi: edAd.trim(),
+            urun_kodu: edKod.trim() || null,
+            marka: edMarka.trim() || null,
+            aciklama: edAciklama.trim() || null,
+            liste_fiyati: edListe.trim() === '' ? null : Number(edListe),
+            para_birimi: edPb,
+            bayi_fiyati: edBayi.trim() === '' ? null : Number(edBayi),
+            bayi_para_birimi: edBayiPb,
+            stok_adedi: Math.max(0, Math.round(Number(edStok) || 0)),
+            barkod: edBarkod.trim() || null,
+            raf_kodu: edRaf.trim() || null,
+            kategori: edAna?.name || null,
+            alt_kategori: edAlt?.name || null,
+            urun_tipi: edTip?.name || null,
+            fotograflar: finalPhotos,
+          }),
+        })
+      )
       if (!res.ok) throw new Error(json.error || 'Taslak kaydedilemedi.')
       notify('ok', 'Taslak güncellendi (henüz yayına alınmadı).')
       closeEditModal()
-      await loadDrafts({ includeMeta: true })
+      setPendingMetaReload(true)
+      setReloadKey((k) => k + 1)
     } catch (e: any) {
       setModalErr(e?.message || 'Kayıt hatası.')
     } finally {
@@ -1387,32 +1628,33 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
     try {
       const publishedId = editing.id
       const finalPhotos = await uploadPendingPhotos()
-      const headers = await getAuthHeaders()
-      const res = await fetch('/api/admin/excel-taslak', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: 'publish',
-          id: publishedId,
-          urun_adi: edAd.trim(),
-          urun_kodu: edKod.trim() || null,
-          marka: edMarka.trim() || null,
-          aciklama: edAciklama.trim() || edAd.trim(),
-          liste_fiyati: listeNum,
-          para_birimi: edPb,
-          bayi_fiyati: edBayi.trim() === '' ? null : Number(edBayi),
-          bayi_para_birimi: edBayiPb,
-          stok_adedi: Math.max(0, Math.round(Number(edStok) || 0)),
-          barkod: edBarkod.trim() || null,
-          raf_kodu: edRaf.trim() || null,
-          kategori: edAna.name,
-          alt_kategori: edAlt?.name || null,
-          urun_tipi: edTip?.name || null,
-          fotograflar: finalPhotos,
-          update_if_exists: edUpdateExisting,
-        }),
-      })
-      const json = await res.json()
+      const { res, json } = await fetchApiWithRetry(
+        '/api/admin/excel-taslak',
+        (headers) => ({
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'publish',
+            id: publishedId,
+            urun_adi: edAd.trim(),
+            urun_kodu: edKod.trim() || null,
+            marka: edMarka.trim() || null,
+            aciklama: edAciklama.trim() || edAd.trim(),
+            liste_fiyati: listeNum,
+            para_birimi: edPb,
+            bayi_fiyati: edBayi.trim() === '' ? null : Number(edBayi),
+            bayi_para_birimi: edBayiPb,
+            stok_adedi: Math.max(0, Math.round(Number(edStok) || 0)),
+            barkod: edBarkod.trim() || null,
+            raf_kodu: edRaf.trim() || null,
+            kategori: edAna.name,
+            alt_kategori: edAlt?.name || null,
+            urun_tipi: edTip?.name || null,
+            fotograflar: finalPhotos,
+            update_if_exists: edUpdateExisting,
+          }),
+        })
+      )
       if (!res.ok) throw new Error(json.error || 'Yayınlanamadı.')
       if (json.skipped?.length > 0) {
         throw new Error(json.skipped[0].reason || 'Yayınlama atlandı.')
@@ -1430,10 +1672,9 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
           ? `"${edAd.trim()}" sitede güncellendi!`
           : `"${edAd.trim()}" sitede yayına alındı!`
       )
-      onPublished?.()
-      const freshList = await loadDrafts({ includeMeta: true })
-
+      onPublishedRef.current?.()
       if (goNext) {
+        const freshList = await loadDrafts({ includeMeta: true })
         const nextPending = freshList.find((x) => x.durum === 'beklemede' && x.id !== publishedId) || null
         if (nextPending) {
           openEditModal(nextPending)
@@ -1442,6 +1683,8 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
         }
       } else {
         closeEditModal()
+        setPendingMetaReload(true)
+        setReloadKey((k) => k + 1)
       }
     } catch (e: any) {
       setModalErr(e?.message || 'Yayınlama hatası.')
@@ -1551,33 +1794,55 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
           <div
             onDragOver={(e) => {
               e.preventDefault()
-              setExcelDragging(true)
+              if (!importing && !parsingFile) setExcelDragging(true)
             }}
             onDragLeave={() => setExcelDragging(false)}
             onDrop={(e) => {
               e.preventDefault()
               setExcelDragging(false)
+              if (importing || parsingFile) return
               const f = e.dataTransfer?.files?.[0]
               if (f) parseExcelFile(f)
             }}
-            onClick={() => excelInputRef.current?.click()}
-            className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition-all ${
-              excelDragging
-                ? 'border-emerald-400 bg-emerald-500/10 scale-[1.01]'
-                : 'border-white/15 bg-[#141414] hover:border-emerald-500/50'
+            onClick={() => {
+              if (!importing && !parsingFile) excelInputRef.current?.click()
+            }}
+            className={`border-2 border-dashed rounded-2xl p-8 text-center transition-all ${
+              importing || parsingFile
+                ? 'opacity-60 cursor-not-allowed border-white/10 bg-[#141414]'
+                : excelDragging
+                  ? 'border-emerald-400 bg-emerald-500/10 scale-[1.01] cursor-pointer'
+                  : 'border-white/15 bg-[#141414] hover:border-emerald-500/50 cursor-pointer'
             }`}
           >
             <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center text-emerald-400 mx-auto mb-3">
               <FileSpreadsheet size={24} />
             </div>
-            <p className="text-sm font-bold text-white flex items-center justify-center gap-2">
+            <p className="text-sm font-bold text-white flex items-center justify-center gap-2 flex-wrap">
               {parsingFile ? (
                 <>
                   <Loader2 size={16} className="animate-spin text-emerald-400" />
                   Excel dosyası ve gömülü görseller okunuyor...
                 </>
               ) : excelFileName ? (
-                `Seçili Dosya: ${excelFileName} (${sheetNames.length} sayfa${embeddedTotalPlacements > 0 ? ` • ${embeddedTotalPlacements} gömülü görsel` : ''})`
+                <>
+                  <span>
+                    Seçili Dosya: {excelFileName} ({sheetNames.length} sayfa
+                    {embeddedTotalPlacements > 0 ? ` • ${embeddedTotalPlacements} gömülü görsel` : ''})
+                  </span>
+                  {!importing && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        clearSelectedExcel()
+                      }}
+                      className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300"
+                    >
+                      Listeyi Temizle
+                    </button>
+                  )}
+                </>
               ) : (
                 'Firma Excel listesini (.xlsx, .xls, .csv) buraya sürükleyin veya tıklayın'
               )}
@@ -1590,6 +1855,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
               type="file"
               accept=".xlsx,.xls,.csv"
               className="hidden"
+              disabled={importing || parsingFile}
               onChange={(e) => {
                 const f = e.target.files?.[0]
                 if (f) parseExcelFile(f)
@@ -1598,7 +1864,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
             />
           </div>
 
-          {rawRows.length > 0 && (
+          {sheetNames.length > 0 && (
             <div className="bg-[#141414] border border-white/10 rounded-2xl p-5 space-y-5">
               {/* Liste Ayarları */}
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -1636,10 +1902,11 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                   </label>
                   <select
                     value={headerRowIdx}
+                    disabled={importing || rawRows.length === 0}
                     onChange={(e) => handleHeaderRowChange(Number(e.target.value))}
-                    className="input-dark rounded-xl text-sm"
+                    className="input-dark rounded-xl text-sm disabled:opacity-40"
                   >
-                    {Array.from({ length: Math.min(rawRows.length, 15) }).map((_, i) => (
+                    {Array.from({ length: Math.min(Math.max(rawRows.length, 1), 30) }).map((_, i) => (
                       <option key={i} value={i}>
                         Satır {i + 1}
                       </option>
@@ -1726,43 +1993,71 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
               )}
 
               {/* Sütun Eşleştirme */}
-              <div className="bg-[#1A1A1A] border border-white/5 rounded-xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-display font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                    <Layers size={14} className="text-brand-red" />
-                    Sütun Eşleştirme {sheetNames.length > 1 ? `— ${activeSheet}` : ''}
-                  </div>
-                  {sheetNames.length > 1 && (
-                    <span className="text-[10px] text-white/45">
-                      Her sekme kendi sütun eşleştirmesini saklar.
-                    </span>
-                  )}
+              {rawRows.length === 0 ? (
+                <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl p-4 text-xs text-amber-200 flex items-center gap-2">
+                  <AlertTriangle size={16} className="text-amber-400 flex-shrink-0" />
+                  <span>
+                    <strong>{activeSheet}</strong> sekmesinde okunabilir satır bulunamadı. Yukarıdan başka bir sekme seçebilirsiniz.
+                  </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {FIELD_LABELS.map((f) => (
-                    <div key={f.key}>
-                      <label className="text-[11px] text-white/60 block mb-1">
-                        {f.label} {f.required && <span className="text-brand-red">*</span>}
-                      </label>
-                      <select
-                        value={colMap[f.key] === null ? '' : String(colMap[f.key])}
-                        onChange={(e) => {
-                          const v = e.target.value === '' ? null : Number(e.target.value)
-                          handleColMapChange(f.key, v)
-                        }}
-                        className="input-dark rounded-lg text-xs"
-                      >
-                        <option value="">— Kullanma —</option>
-                        {headerOptions.map((opt) => (
-                          <option key={opt.idx} value={opt.idx}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
+              ) : (
+                <div className="bg-[#1A1A1A] border border-white/5 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-display font-bold uppercase tracking-wider text-white flex items-center gap-2 flex-wrap">
+                      <Layers size={14} className="text-brand-red" />
+                      Sütun Eşleştirme {sheetNames.length > 1 ? `— ${activeSheet}` : ''}
+                      {sheetNames.length > 1 && !selectedSheets.has(activeSheet) && (
+                        <span className="text-[10px] font-semibold normal-case tracking-normal bg-white/10 text-white/60 px-2 py-0.5 rounded-full">
+                          Bu sayfa aktarıma dahil değil — sadece önizleme
+                        </span>
+                      )}
                     </div>
-                  ))}
+                    {sheetNames.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={importing}
+                        onClick={applyMappingToAllSheets}
+                        className="text-[11px] font-semibold px-3 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 disabled:opacity-40"
+                      >
+                        Bu Eşleştirmeyi Tüm Sekmelere Uygula
+                      </button>
+                    )}
+                  </div>
+                  {colMap.urun_adi === null && (
+                    <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 text-[11px] text-amber-200 flex items-center gap-2">
+                      <AlertTriangle size={14} className="text-amber-400 flex-shrink-0" />
+                      <span>
+                        Bu sekmede <strong>Ürün Adı</strong> sütunu otomatik bulunamadı. Aşağıdan doğru <strong>Başlık Satırı</strong>nı veya <strong>Ürün Adı / MODEL</strong> sütununu elle seçin.
+                      </span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {FIELD_LABELS.map((f) => (
+                      <div key={f.key}>
+                        <label className="text-[11px] text-white/60 block mb-1">
+                          {f.label} {f.required && <span className="text-brand-red">*</span>}
+                        </label>
+                        <select
+                          value={colMap[f.key] === null ? '' : String(colMap[f.key])}
+                          disabled={importing}
+                          onChange={(e) => {
+                            const v = e.target.value === '' ? null : Number(e.target.value)
+                            handleColMapChange(f.key, v)
+                          }}
+                          className="input-dark rounded-lg text-xs disabled:opacity-40"
+                        >
+                          <option value="">— Kullanma —</option>
+                          {headerOptions.map((opt) => (
+                            <option key={opt.idx} value={opt.idx}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Akıllı İsteğe Bağlı Seçenekler */}
               <div className="bg-[#1A1A1A] border border-white/5 rounded-xl p-4 space-y-3">
@@ -2024,7 +2319,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                 onClick={() => {
                   setSelectedPartiId('')
                   setPage(1)
-                  loadDrafts({ overrideParti: '', overridePage: 1, includeMeta: true })
+                  setPendingMetaReload(true)
                 }}
                 className={`px-3.5 py-2.5 rounded-xl border text-left text-xs whitespace-nowrap flex-shrink-0 ${
                   !selectedPartiId
@@ -2052,7 +2347,7 @@ export default function AdminExcelImporter({ onPublished, onPendingCountChange }
                       onClick={() => {
                         setSelectedPartiId(p.id)
                         setPage(1)
-                        loadDrafts({ overrideParti: p.id, overridePage: 1, includeMeta: true })
+                        setPendingMetaReload(true)
                       }}
                       className="text-left flex-1 min-w-0"
                     >
