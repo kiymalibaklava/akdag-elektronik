@@ -24,7 +24,7 @@ import { createServerSupabaseClient } from '@/lib/supabase-server'
 import { PUBLIC_PRODUCT_FIELDS } from '@/lib/product-queries'
 import { unstable_cache } from 'next/cache'
 
-export const revalidate = 60
+export const revalidate = 3600
 
 const categories = [
   {
@@ -121,7 +121,7 @@ const getCachedHomepageProducts = unstable_cache(
     return Array.from(map.values())
   },
   ['homepage-vitrin-products-v2'],
-  { revalidate: 60, tags: ['products'] }
+  { revalidate: 3600, tags: ['products'] }
 )
 
 export default async function HomePage() {
@@ -166,6 +166,7 @@ export default async function HomePage() {
             </div>
             <Link
               href="/urunler"
+              prefetch={false}
               className="flex items-center gap-2 text-brand-red font-display font-semibold text-xs tracking-widest uppercase hover:gap-3 transition-all duration-300 group"
             >
               Tüm Kategoriler
@@ -179,6 +180,7 @@ export default async function HomePage() {
               return (
                 <Link
                   href={`/urunler/${cat.slug}`}
+                  prefetch={false}
                   key={cat.label}
                   className="product-card group bg-[#141414] border border-white/10 rounded-xl p-7 hover:bg-[#1A1A1A] hover:border-brand-red/40 transition-all duration-300"
                 >
@@ -383,7 +385,7 @@ export default async function HomePage() {
                   </div>
                 ))}
               </div>
-              <Link href="/iletisim" className="btn-primary text-sm">
+              <Link href="/iletisim" prefetch={false} className="btn-primary text-sm">
                 Bizimle İletişime Geç
                 <ArrowRight size={15} />
               </Link>
@@ -427,11 +429,11 @@ export default async function HomePage() {
                 ))}
               </div>
               <div className="flex gap-4">
-                <Link href="/bayi/basvuru" className="btn-primary text-sm">
+                <Link href="/bayi/basvuru" prefetch={false} className="btn-primary text-sm">
                   Başvuru Yap
                   <ArrowRight size={15} />
                 </Link>
-                <Link href="/bayi" className="btn-outline text-sm">
+                <Link href="/bayi" prefetch={false} className="btn-outline text-sm">
                   Bayi Girişi
                 </Link>
               </div>
@@ -487,7 +489,7 @@ export default async function HomePage() {
               </p>
               <p>
                 Kurumsal projelerinizde ve toptan ihtiyaçlarınızda{' '}
-                <Link href="/bayi" className="text-brand-red hover:underline">
+                <Link href="/bayi" prefetch={false} className="text-brand-red hover:underline">
                   Bayi Portalımız
                 </Link>{' '}
                 üzerinden özel iskonto oranlarıyla anında online teklif oluşturabilir, projelerinizi hızlandırabilirsiniz. Kayseri içi ücretsiz keşif ve montaj avantajıyla en kaliteli markalar, rekabetçi fiyatlar ve 50 yıllık tecrübemizle yanınızdayız.
@@ -546,7 +548,7 @@ export default async function HomePage() {
                 <Phone size={16} />
                 +90 352 231 69 15
               </a>
-              <Link href="/iletisim" className="btn-outline text-sm">
+              <Link href="/iletisim" prefetch={false} className="btn-outline text-sm">
                 İletişim Formu
               </Link>
             </div>

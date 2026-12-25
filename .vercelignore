@@ -1,5 +1,6 @@
 scripts/
 logs/
+akdag-admin-app/
 *.sql
 *.log
 *.odg

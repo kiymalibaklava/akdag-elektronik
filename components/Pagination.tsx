@@ -33,7 +33,7 @@ export default function Pagination({ currentPage, totalPages, baseParams, basePa
     <div className="flex items-center justify-center gap-2 mt-12">
       {/* Önceki */}
       {currentPage > 1 ? (
-        <Link href={getPageUrl(currentPage - 1)}
+        <Link href={getPageUrl(currentPage - 1)} prefetch={false}
           className="w-10 h-10 border border-white/10 flex items-center justify-center text-white/40 hover:border-brand-red hover:text-brand-red transition-all duration-200">
           <ChevronLeft size={16} />
         </Link>
@@ -53,6 +53,7 @@ export default function Pagination({ currentPage, totalPages, baseParams, basePa
           <Link
             key={page}
             href={getPageUrl(page)}
+            prefetch={false}
             className={`w-10 h-10 flex items-center justify-center font-display font-bold text-sm transition-all duration-200 ${
               page === currentPage
                 ? 'bg-brand-red text-white'
@@ -66,7 +67,7 @@ export default function Pagination({ currentPage, totalPages, baseParams, basePa
 
       {/* Sonraki */}
       {currentPage < totalPages ? (
-        <Link href={getPageUrl(currentPage + 1)}
+        <Link href={getPageUrl(currentPage + 1)} prefetch={false}
           className="w-10 h-10 border border-white/10 flex items-center justify-center text-white/40 hover:border-brand-red hover:text-brand-red transition-all duration-200">
           <ChevronRight size={16} />
         </Link>

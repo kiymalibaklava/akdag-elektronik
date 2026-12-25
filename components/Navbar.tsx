@@ -49,8 +49,11 @@ export default function Navbar() {
       const approved = await getBayiStatus(supabase, sessionUser.id)
       setIsBayi(approved)
       if (approved) {
-        lastCartPullRef.current = Date.now()
-        pullCartFromSupabase()
+        const now = Date.now()
+        if (now - lastCartPullRef.current >= 15_000) {
+          lastCartPullRef.current = now
+          pullCartFromSupabase()
+        }
       } else {
         clearCart()
       }
@@ -120,7 +123,7 @@ export default function Navbar() {
           <div className="hidden sm:flex items-center gap-4">
             <span className="uppercase font-bold tracking-[0.2em]">Kayseri&apos;nin Ses ve Işık Sistemleri Uzmanı</span>
             <span className="w-px h-3 bg-white/30" />
-            <Link href="/bayi/basvuru" className="uppercase font-bold tracking-[0.2em] flex items-center gap-1.5 hover:text-white/80 transition-colors">
+            <Link href="/bayi/basvuru" prefetch={false} className="uppercase font-bold tracking-[0.2em] flex items-center gap-1.5 hover:text-white/80 transition-colors">
               <Building size={12} />
               B2B BAYİLİK BAŞVURUSU
             </Link>
@@ -145,7 +148,7 @@ export default function Navbar() {
         <div className="max-w-7xl mx-auto px-6 flex items-center justify-between h-20">
 
           {/* Logo */}
-          <Link href="/" className="flex items-center gap-3 group">
+          <Link href="/" prefetch={false} className="flex items-center gap-3 group">
             <AdLogo size={40} />
             <div className="font-display leading-none">
               <div className="text-white font-bold text-xl tracking-wide uppercase">AKDAĞ</div>
@@ -164,6 +167,7 @@ export default function Navbar() {
               >
                 <Link
                   href={link.href}
+                  prefetch={false}
                   className={`font-display font-semibold text-xs tracking-widest uppercase transition-colors duration-200 relative group flex items-center gap-1.5 ${pathname.startsWith(link.href) && (link.href !== '/' || pathname === '/') ? 'text-brand-red' : 'text-white/80 hover:text-white'
                     }`}
                 >
@@ -180,12 +184,13 @@ export default function Navbar() {
 
           {/* Right Area */}
           <div className="hidden md:flex items-center gap-4">
-            <Link href="/favoriler" aria-label="Favorilerim" className="text-white/50 hover:text-white transition-colors duration-200">
+            <Link href="/favoriler" prefetch={false} aria-label="Favorilerim" className="text-white/50 hover:text-white transition-colors duration-200">
               <Heart size={16} />
             </Link>
 
             <Link
               href="/urunler"
+              prefetch={false}
               className="flex items-center gap-2 text-white/50 hover:text-white transition-colors duration-200 text-xs"
             >
               <Search size={16} />
@@ -194,13 +199,14 @@ export default function Navbar() {
             <ThemeToggle />
             {isBayi && <CartIcon />}
             {user && (
-              <Link href="/bayi/hizli-siparis" className="text-white/50 hover:text-brand-red transition-colors duration-200 text-xs flex items-center gap-1.5 group">
+              <Link href="/bayi/hizli-siparis" prefetch={false} className="text-white/50 hover:text-brand-red transition-colors duration-200 text-xs flex items-center gap-1.5 group">
                 <Box size={16} className="group-hover:animate-pulse" />
                 <span className="font-display uppercase font-bold tracking-widest hidden lg:block">Hızlı Sipariş</span>
               </Link>
             )}
             <Link
               href={user ? "/bayi/panel" : "/bayi"}
+              prefetch={false}
               className="font-display font-bold text-xs tracking-widest uppercase px-5 py-2.5 bg-brand-red text-white hover:bg-brand-red-dark transition-all duration-200 flex items-center gap-2"
               style={{ clipPath: 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px))' }}
             >
@@ -228,6 +234,7 @@ export default function Navbar() {
         >
           <div className="bg-[#0F0F0F]/[0.98] backdrop-blur-xl border-b border-white/5 shadow-2xl">
             <div className="h-[2px] bg-gradient-to-r from-transparent via-brand-red to-transparent opacity-50" />
+            {megaOpen && (
             <div className="max-w-7xl mx-auto">
               <div className="grid grid-cols-12 min-h-[420px]">
 
@@ -254,7 +261,7 @@ export default function Navbar() {
                     )
                   })}
                   <div className="px-6 mt-6 pt-6 border-t border-white/5">
-                    <Link href="/urunler" className="flex items-center gap-2 text-brand-red font-display font-black text-[10px] tracking-[0.2em] uppercase hover:gap-3 transition-all">
+                    <Link href="/urunler" prefetch={false} className="flex items-center gap-2 text-brand-red font-display font-black text-[10px] tracking-[0.2em] uppercase hover:gap-3 transition-all">
                       TÜM KATALOG <ChevronRight size={14} />
                     </Link>
                   </div>
@@ -318,6 +325,7 @@ export default function Navbar() {
 
               </div>
             </div>
+            )}
           </div>
         </div>
 
@@ -332,7 +340,7 @@ export default function Navbar() {
 
             <div className="flex flex-col gap-1">
               {/* Ana Sayfa */}
-              <Link href="/" className={`font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 ${pathname === '/' ? 'text-brand-red' : 'text-white/50'}`}>ANA SAYFA</Link>
+              <Link href="/" prefetch={false} className={`font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 ${pathname === '/' ? 'text-brand-red' : 'text-white/50'}`}>ANA SAYFA</Link>
 
               {/* Ürünler Accordion */}
               <div className="border-b border-white/5">
@@ -376,10 +384,10 @@ export default function Navbar() {
               </div>
 
               {/* Diğer Linkler */}
-              <Link href="/hakkimizda" className="font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 text-white/50">HAKKIMIZDA</Link>
-              <Link href="/proje-talebi" className="font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 text-brand-red/80">PROJE TALEBİ</Link>
-              <Link href="/iletisim" className="font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 text-white/50">İLETİŞİM</Link>
-              <Link href={user ? "/bayi/panel" : "/bayi"} className="font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 text-brand-red">
+              <Link href="/hakkimizda" prefetch={false} className="font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 text-white/50">HAKKIMIZDA</Link>
+              <Link href="/proje-talebi" prefetch={false} className="font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 text-brand-red/80">PROJE TALEBİ</Link>
+              <Link href="/iletisim" prefetch={false} className="font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 text-white/50">İLETİŞİM</Link>
+              <Link href={user ? "/bayi/panel" : "/bayi"} prefetch={false} className="font-display font-black text-xs tracking-[0.3em] uppercase py-4 border-b border-white/5 text-brand-red">
                 {user ? "HESABIM" : "BAYİ GİRİŞİ"}
               </Link>
             </div>
@@ -387,7 +395,7 @@ export default function Navbar() {
             <div className="pt-6 space-y-4">
               {isBayi && <CartIcon />}
               <div className="flex items-center gap-4 pt-4 border-t border-white/5">
-                <Link href="/favoriler" aria-label="Favorilerim" className="w-10 h-10 flex items-center justify-center bg-white/5 rounded-full text-white/40"><Heart size={18} /></Link>
+                <Link href="/favoriler" prefetch={false} aria-label="Favorilerim" className="w-10 h-10 flex items-center justify-center bg-white/5 rounded-full text-white/40"><Heart size={18} /></Link>
 
                 <ThemeToggle />
               </div>

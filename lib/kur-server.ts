@@ -1,13 +1,15 @@
 import { DEFAULT_KUR, type KurData } from './kur'
 
 // Son başarılı kur verisini hafızada tutarak harici API kesintilerinde
-// eski statik kurlar yerine en güncel bilinen kurları döndürürüz.
+// ve sık gelen isteklerde 30 dk boyunca sıfır dış çağrı yaparız.
 let lastSuccessfulRates: { USD: number; EUR: number; guncelleme: string } | null = null
+let lastFetchedAt = 0
+const SERVER_KUR_TTL_MS = 30 * 60 * 1000 // 30 dakika
 
 async function fetchFromOpenErApi(): Promise<{ USD: number; EUR: number } | null> {
   try {
     const res = await fetch('https://open.er-api.com/v6/latest/USD', {
-      next: { revalidate: 300 },
+      next: { revalidate: 1800 },
       signal: AbortSignal.timeout(4000),
     })
     if (!res.ok) return null
@@ -27,7 +29,7 @@ async function fetchFromOpenErApi(): Promise<{ USD: number; EUR: number } | null
 async function fetchFromTruncgil(): Promise<{ USD: number; EUR: number } | null> {
   try {
     const res = await fetch('https://finans.truncgil.com/v3/today.json', {
-      next: { revalidate: 300 },
+      next: { revalidate: 1800 },
       signal: AbortSignal.timeout(4000),
     })
     if (!res.ok) return null
@@ -47,6 +49,10 @@ async function fetchFromTruncgil(): Promise<{ USD: number; EUR: number } | null>
 }
 
 export async function getLiveKurServer(): Promise<KurData> {
+  if (lastSuccessfulRates && Date.now() - lastFetchedAt < SERVER_KUR_TTL_MS) {
+    return lastSuccessfulRates
+  }
+
   // 1. Birincil kaynak (Open Exchange Rate API - hızlı ve küresel)
   let liveRates = await fetchFromOpenErApi()
 
@@ -62,6 +68,7 @@ export async function getLiveKurServer(): Promise<KurData> {
       guncelleme: new Date().toISOString(),
     }
     lastSuccessfulRates = rates
+    lastFetchedAt = Date.now()
     return rates
   }
 

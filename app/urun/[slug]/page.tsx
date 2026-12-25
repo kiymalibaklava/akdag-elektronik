@@ -12,8 +12,8 @@ import type { Metadata } from 'next'
 import { getSiteUrl } from '@/lib/site-url'
 import { getBreadcrumbs } from '@/lib/categories'
 
-// ISR: 5 dakikada bir yenilenir — force-dynamic kaldırıldı, CDN cache devreye girdi
-export const revalidate = 3600
+// ISR: 24 saat boyunca Vercel Edge CDN'den sunulur (admin güncellemesinde /api/revalidate anlık yeniler)
+export const revalidate = 86400
 
 import { getProductBySlug, getAllProductSlugs } from '@/lib/product-service'
 import { buildCanonicalUrl, enforceSlugRedirect } from '@/lib/seo-utils'
@@ -208,7 +208,7 @@ export default async function UrunDetayPage({ params }: Props) {
         <div className="flex flex-wrap items-center gap-y-2 text-white/30 text-[11px] sm:text-xs font-display font-semibold uppercase tracking-widest mb-10 overflow-hidden">
           {breadcrumbs.map((crumb, idx) => (
             <div key={crumb.href} className="flex items-center">
-              <Link href={crumb.href} className="hover:text-brand-red transition-colors whitespace-nowrap">
+              <Link href={crumb.href} prefetch={false} className="hover:text-brand-red transition-colors whitespace-nowrap">
                 {crumb.name}
               </Link>
               {idx < breadcrumbs.length - 1 && (
@@ -314,7 +314,7 @@ export default async function UrunDetayPage({ params }: Props) {
             </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-1">
               {related.map((r: any) => (
-                <Link key={r.id} href={`/urun/${r.slug}`}
+                <Link key={r.id} href={`/urun/${r.slug}`} prefetch={false}
                   className="product-card group bg-[#141414] border border-white/5 overflow-hidden hover:border-brand-red/30">
                   <div className="aspect-square bg-[#1A1A1A] relative overflow-hidden">
                     {r.fotograflar?.[0] ? (

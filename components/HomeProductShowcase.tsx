@@ -263,6 +263,7 @@ export default function HomeProductShowcase({ products }: HomeProductShowcasePro
             </button>
             <Link
               href="/urunler"
+              prefetch={false}
               className="ml-2 inline-flex items-center gap-2 text-xs font-display font-bold uppercase tracking-widest text-brand-red hover:text-white transition-colors"
             >
               Tüm Kataloğu İncele <ArrowRight size={14} />
@@ -314,6 +315,7 @@ export default function HomeProductShowcase({ products }: HomeProductShowcasePro
           </div>
           <Link
             href="/proje-talebi"
+            prefetch={false}
             className="flex-shrink-0 px-5 py-2.5 bg-brand-red hover:bg-brand-red-dark text-white text-xs font-display font-bold uppercase tracking-wider rounded-md transition-all shadow-md shadow-brand-red/20"
           >
             Proje Teklifi Al

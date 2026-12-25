@@ -95,6 +95,7 @@ export default function HomeSecondaryShowcase({ products }: Props) {
 
           <Link
             href="/urunler"
+            prefetch={false}
             className="inline-flex items-center gap-2 text-white/60 hover:text-white font-display font-bold text-xs uppercase tracking-widest transition-colors group"
           >
             Tüm Kataloğu İncele <ArrowRight size={14} className="group-hover:translate-x-1 transition-transform" />

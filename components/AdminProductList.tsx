@@ -31,7 +31,9 @@ import { PARA_BIRIMLERI, normalizeParaBirimi } from '@/lib/kur'
 import { createClient } from '@/lib/supabase'
 import { KATEGORILER, KATEGORI_HIYERARSI } from '@/lib/categories'
 import { compressImage } from './ImageCompressor'
+import PhotoDropzone from './PhotoDropzone'
 import { LIGHT_PRODUCT_FIELDS } from '@/lib/product-queries'
+import { buildBrandIndex, resolveCanonicalBrand } from '@/lib/brand-normalizer'
 
 interface FileEntry {
   file: File
@@ -278,8 +280,12 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
     const stokDurumu = editStok !== 'stokta' ? editStok : (stokAdedi <= 0 ? 'tukendi' : 'stokta')
     const yeniUrls: string[] = []
     for (const entry of newPhotos) {
-      const path = `urunler/${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`
-      const { error: uploadErr } = await supabase.storage.from('urun-fotograflari').upload(path, entry.file)
+      const isWebp = entry.file.type === 'image/webp' || entry.file.name.toLowerCase().endsWith('.webp')
+      const ext = isWebp ? 'webp' : 'jpg'
+      const path = `urunler/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`
+      const { error: uploadErr } = await supabase.storage.from('urun-fotograflari').upload(path, entry.file, {
+        contentType: isWebp ? 'image/webp' : entry.file.type || 'image/jpeg',
+      })
       if (!uploadErr) {
         const { data } = supabase.storage.from('urun-fotograflari').getPublicUrl(path)
         yeniUrls.push(data.publicUrl)
@@ -288,6 +294,17 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
     const sonFotograflar = [...editFotograflar, ...yeniUrls]
     const normPb = normalizeParaBirimi(editParaBirimi, 'USD')
     const normBayiPb = normalizeParaBirimi(editBayiParaBirimi, normPb)
+
+    let canonicalMarka: string | null = editMarka.trim() || null
+    if (canonicalMarka) {
+      const { data: brandMatches } = await supabase
+        .from('urunler')
+        .select('marka')
+        .ilike('marka', canonicalMarka)
+        .limit(30)
+      const idx = buildBrandIndex((brandMatches || []).map((x: any) => x.marka))
+      canonicalMarka = resolveCanonicalBrand(canonicalMarka, idx).canonical
+    }
     await supabase.from('urunler').update({
       ad: editAd.trim(),
       aciklama: editAciklama.trim(),
@@ -302,7 +319,7 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
       kritik_stok: kritikStok,
       para_birimi: normPb,
       bayi_para_birimi: normBayiPb,
-      marka: editMarka.trim() || null,
+      marka: canonicalMarka,
       kullanim_alani: editKullanim.trim() || null,
       model_kodu: editModelKodu.trim() || null,
       updated_at: new Date().toISOString(),
@@ -325,16 +342,14 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
     onDeleted?.()
   }
 
-  const handleNewFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = Array.from(e.target.files || [])
+  const processNewFiles = async (selected: File[]) => {
     const currentTotal = editFotograflar.length + newPhotos.length
-    for (const file of selected.slice(0, 10 - currentTotal)) {
+    for (const file of selected.slice(0, Math.max(0, 10 - currentTotal))) {
       const preview = URL.createObjectURL(file)
       setNewPhotos(p => [...p, { file, preview, compressing: true }])
       const compressed = await compressImage(file)
       setNewPhotos(p => p.map(entry => entry.preview === preview ? { ...entry, file: compressed, compressing: false } : entry))
     }
-    e.target.value = ''
   }
 
   const removeExistingPhoto = (url: string) => {
@@ -356,6 +371,14 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
     if (!file) return
     setImporting(true)
     try {
+      const supabase = createClient()
+      const { data: existingBrandRows } = await supabase
+        .from('urunler')
+        .select('marka')
+        .not('marka', 'is', null)
+        .limit(5000)
+      const brandIndex = buildBrandIndex((existingBrandRows || []).map((x: any) => x.marka))
+
       const data = await file.arrayBuffer()
       const XLSX = await import('xlsx')
       const workbook = XLSX.read(data, { type: 'array' })
@@ -363,11 +386,14 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
       const jsonData = XLSX.utils.sheet_to_json<any>(worksheet)
       const upsertData = jsonData.map(row => {
         const normPb = normalizeParaBirimi(row['PARA BİRİMİ'] || row['Para Birimi'], 'TRY')
+        const rawMarka = String(row['MARKA'] || row['Marka'] || '').trim()
+        const canonicalMarka = resolveCanonicalBrand(rawMarka, brandIndex).canonical
+        const rowId = row['ID'] || row['ID (SİSTEM)']
         return {
-          ...(row['ID'] || row['ID (SİSTEM)'] ? { id: row['ID'] || row['ID (SİSTEM)'] } : {}),
-          ad: row['ÜRÜN ADI'] || row['Ürün Adı'],
-          kategori: row['KATEGORİ'] || row['Kategori'],
-          marka: (row['MARKA'] || row['Marka']) !== '-' ? (row['MARKA'] || row['Marka']) : null,
+          ...(rowId ? { id: String(rowId).trim() } : {}),
+          ad: String(row['ÜRÜN ADI'] || row['Ürün Adı'] || '').trim(),
+          kategori: String(row['KATEGORİ'] || row['Kategori'] || '').trim(),
+          marka: canonicalMarka,
           model_kodu: row['STOK KODU'] || row['Stok Kodu'] || row['MODEL KODU'] || null,
           fiyat: parseFloat(row['FİYAT'] || row['Fiyat']) || 0,
           para_birimi: normPb,
@@ -379,10 +405,29 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
         }
       }).filter(item => item.ad && item.kategori)
       if (upsertData.length > 0) {
-        const supabase = createClient()
-        const { error } = await supabase.from('urunler').upsert(upsertData, { onConflict: 'id' })
-        if (error) throw error
-        alert(`${upsertData.length} ürün başarıyla güncellendi/eklendi!`)
+        let updatedCount = 0
+        let insertedCount = 0
+        const withId = upsertData.filter(item => 'id' in item && item.id)
+        const withoutId = upsertData.filter(item => !('id' in item) || !item.id)
+        if (withId.length > 0) {
+          for (const row of withId) {
+            const { id: rowId, ...fields } = row as any
+            const { error } = await supabase.from('urunler').update(fields).eq('id', rowId)
+            if (error) throw error
+            updatedCount += 1
+          }
+        }
+        if (withoutId.length > 0) {
+          const insertRows = withoutId.map((item) => ({
+            ...item,
+            aciklama: item.ad,
+          }))
+          const { error } = await supabase.from('urunler').insert(insertRows)
+          if (error) throw error
+          insertedCount = insertRows.length
+        }
+        triggerRevalidate('/')
+        alert(`Toplam ${updatedCount} ürün güncellendi, ${insertedCount} yeni ürün eklendi! (Yeni firma listeleri için "Excel Aktarım" sekmesini kullanabilirsiniz.)`)
         loadProducts()
       }
     } catch (err: any) {
@@ -983,6 +1028,21 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
                       {editFotograflar.map((url, i) => (
                         <div key={i} className="aspect-square relative group bg-white/5 rounded-xl border border-white/10 overflow-hidden shadow-sm">
                           <Image src={url} alt="" fill sizes="90px" className="object-cover" />
+                          {i === 0 ? (
+                            <span className="absolute bottom-1 left-1 text-[8px] font-bold bg-black/80 text-white px-1 py-0.5 rounded">
+                              Kapak
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditFotograflar(p => [url, ...p.filter(x => x !== url)])
+                              }
+                              className="absolute bottom-1 left-1 text-[8px] font-bold bg-black/80 hover:bg-brand-red text-white px-1 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity"
+                            >
+                              Kapak Yap
+                            </button>
+                          )}
                           <button 
                             type="button"
                             onClick={() => removeExistingPhoto(url)} 
@@ -1015,13 +1075,14 @@ export default function AdminProductList({ onDeleted, refreshTrigger }: Props) {
                         </div>
                       ))}
 
-                      {/* Fotoğraf Ekleme Butonu */}
+                      {/* Fotoğraf Ekleme Butonu (Tıkla / Sürükle / Yapıştır) */}
                       {editFotograflar.length + newPhotos.length < 10 && (
-                        <label className="aspect-square flex flex-col items-center justify-center gap-1 border-2 border-dashed border-white/15 hover:border-brand-red/50 rounded-xl cursor-pointer transition-colors bg-white/5">
-                          <Upload size={16} className="text-white/40" />
-                          <span className="font-display font-bold text-[9px] uppercase tracking-wider text-white/50">Ekle</span>
-                          <input type="file" multiple accept="image/*" className="hidden" onChange={handleNewFiles} />
-                        </label>
+                        <PhotoDropzone
+                          compact
+                          listenWindowPaste={!!editProduct}
+                          onFilesSelected={processNewFiles}
+                          remainingSlots={10 - (editFotograflar.length + newPhotos.length)}
+                        />
                       )}
                     </div>
                   </div>

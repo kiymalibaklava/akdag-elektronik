@@ -15,7 +15,7 @@ export const getProduct = unstable_cache(
       .single()
   },
   ['product-detail'],
-  { revalidate: 3600, tags: ['products'] }
+  { revalidate: 86400, tags: ['products'] }
 )
 
 export const getProductBySlug = unstable_cache(
@@ -30,19 +30,21 @@ export const getProductBySlug = unstable_cache(
       .single()
   },
   ['product-detail-slug'],
-  { revalidate: 3600, tags: ['products'] }
+  { revalidate: 86400, tags: ['products'] }
 )
 
 export const getAllProductSlugs = unstable_cache(
   async () => {
     const supabase = await createServerSupabaseClient()
+    // Build süresini ve Vercel/Supabase build egress kotasını korumak için en güncel 120 ürün pre-render edilir;
+    // kalan tüm ürünler ISR (revalidate: 86400, dynamicParams: true) ile talep anında üretilip Edge CDN'de cache'lenir.
     const { data } = await supabase
       .from('urunler')
       .select('id, slug')
       .order('created_at', { ascending: false })
-      .limit(5000)
+      .limit(120)
     return data || []
   },
-  ['all-product-slugs'],
+  ['all-product-slugs-v2'],
   { revalidate: 86400, tags: ['products'] }
 )

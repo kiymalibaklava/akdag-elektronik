@@ -33,6 +33,13 @@ yarn-error.log*
 # local sync logs
 logs/
 
+# Rust/Tauri Android admin app build artifacts & signing keys
+akdag-admin-app/node_modules/
+akdag-admin-app/dist/
+akdag-admin-app/src-tauri/target/
+akdag-admin-app/src-tauri/gen/android/app/build/
+akdag-admin-app/.signing/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
@@ -41,6 +48,7 @@ next-env.d.ts
 *.exe
 *.msi
 *.dmg
+*.apk
 *.odg
 *.xlsx
 *.zip

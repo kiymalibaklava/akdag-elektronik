@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse } from 'next/server'
 import { cookies } from 'next/headers'
+import { verifyAdmin } from '@/lib/admin-auth'
 import { applyMasterStockChange, flushMasterStockRevalidate } from '@/lib/stock-sync'
 
 // Service Role Key ile Supabase bağlantısı - RLS'i bypass eder
@@ -27,9 +28,18 @@ interface MatchedProduct {
   stok_durumu: string | null
 }
 
-// Admin session kontrolü (user.id döner)
-async function getAdminUser(): Promise<{ id: string } | null> {
+// Admin session kontrolü (Bearer JWT veya cookie; user.id döner)
+async function getAdminUser(request?: Request): Promise<{ id: string } | null> {
   try {
+    if (request) {
+      const authHeader = request.headers.get('Authorization') || request.headers.get('authorization')
+      if (authHeader?.startsWith('Bearer ')) {
+        const bearerUser = await verifyAdmin(request)
+        if (bearerUser) return { id: bearerUser.id }
+        return null
+      }
+    }
+
     const cookieStore = cookies()
     const supabase = createServerClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -133,7 +143,7 @@ async function fetchPendingTaslak(yil: string | null, search: string) {
 }
 
 export async function GET(request: Request) {
-  if (!(await getAdminUser())) {
+  if (!(await getAdminUser(request))) {
     return NextResponse.json({ error: 'Yetkisiz erişim' }, { status: 401 })
   }
 
@@ -210,7 +220,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const admin = await getAdminUser()
+  const admin = await getAdminUser(request)
   if (!admin) {
     return NextResponse.json({ error: 'Yetkisiz erişim' }, { status: 401 })
   }
@@ -312,7 +322,7 @@ export async function POST(request: Request) {
 
 // Yoksay / işlendi işaretle — gece 23:00 senkronu değişmemiş aynı ürünü tekrar kuyruğa atmasın
 export async function PATCH(request: Request) {
-  if (!(await getAdminUser())) {
+  if (!(await getAdminUser(request))) {
     return NextResponse.json({ error: 'Yetkisiz erişim' }, { status: 401 })
   }
 
@@ -344,7 +354,7 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  if (!(await getAdminUser())) {
+  if (!(await getAdminUser(request))) {
     return NextResponse.json({ error: 'Yetkisiz erişim' }, { status: 401 })
   }
 

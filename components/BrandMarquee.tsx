@@ -57,10 +57,11 @@ export default function BrandMarquee() {
             </p>
           </div>
 
-          <Link
-            href="/urunler"
-            className="btn-outline text-xs tracking-widest uppercase self-start md:self-auto"
-          >
+        <Link
+          href="/urunler"
+          prefetch={false}
+          className="btn-outline text-xs tracking-widest uppercase self-start md:self-auto"
+        >
             Tüm Kataloğu Gör <ArrowRight size={14} />
           </Link>
         </div>
@@ -76,6 +77,7 @@ export default function BrandMarquee() {
             <Link
               key={`${brand.id}-${i}`}
               href={`/urunler?marka=${encodeURIComponent(brand.query)}`}
+              prefetch={false}
               title={`${brand.name} ürünlerini incele`}
               aria-label={`${brand.name} Yetkili Satıcı Ürünleri`}
               className="flex-shrink-0 w-[170px] sm:w-[200px] h-[72px] sm:h-[82px] bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 hover:border-brand-red flex items-center justify-center px-5 py-3 shadow-sm hover:shadow-xl hover:shadow-brand-red/15 hover:-translate-y-1 transition-all duration-300 group/card cursor-pointer"

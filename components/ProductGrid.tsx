@@ -108,8 +108,8 @@ export default function ProductGrid({ products, suggested, searchQuery, isBayi =
             </p>
           )}
           <div className="mt-6 flex justify-center gap-3">
-            <Link href="/urunler" className="btn-outline text-xs">Tüm Ürünleri Gör</Link>
-            <Link href="/iletisim" className="btn-primary text-xs">Ürün Sor <ArrowRight size={13} /></Link>
+            <Link href="/urunler" prefetch={false} className="btn-outline text-xs">Tüm Ürünleri Gör</Link>
+            <Link href="/iletisim" prefetch={false} className="btn-primary text-xs">Ürün Sor <ArrowRight size={13} /></Link>
           </div>
         </div>
         {suggested && suggested.length > 0 && (

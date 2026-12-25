@@ -31,7 +31,7 @@ const getCachedActiveBanners = unstable_cache(
     return data as StoreBanner[]
   },
   ['active-store-banners-v1'],
-  { revalidate: 60, tags: ['banners'] }
+  { revalidate: 3600, tags: ['banners'] }
 )
 
 export async function getActiveBanners(): Promise<StoreBanner[]> {

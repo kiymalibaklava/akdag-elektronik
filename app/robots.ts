@@ -19,10 +19,19 @@ export default function robots(): MetadataRoute.Robots {
           '/hesabim/',
           '/sepet/',
           '/teklif/',
+          // Dinamik filtre / sıralama / arama / sayfalama crawl tuzaklarını engelle
+          // (ana kategori, /urunler?marka=..., ve /urun/<slug> sayfaları tamamen açık kalır)
+          '/*?q=*',
+          '/*?sirala=*',
+          '/*?min=*',
+          '/*?max=*',
+          '/*?stok=*',
+          '/*?kullanim=*',
+          '/*?sayfa=*',
         ],
       },
       {
-        // Agresif SEO & scraping botları (AI arama motorlarına izin verilir)
+        // Agresif SEO, scraper ve AI-eğitim botları (Googlebot, Bingbot, Yandex etkilenmez)
         userAgent: [
           'AhrefsBot',
           'SemrushBot',
@@ -35,6 +44,16 @@ export default function robots(): MetadataRoute.Robots {
           'CCBot',
           'Scrapy',
           'Diffbot',
+          'GPTBot',
+          'ClaudeBot',
+          'Amazonbot',
+          'Meta-ExternalAgent',
+          'FacebookBot',
+          'Barkrowler',
+          'ZoominfoBot',
+          'MauiBot',
+          'Baiduspider',
+          'Sogou',
         ],
         disallow: ['/'],
       },

@@ -1,27 +1,24 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { rateLimit } from '@/lib/rate-limit'
-import { getClientIp } from '@/lib/request-ip'
+import { NextResponse } from 'next/server'
 import { getLiveKurServer } from '@/lib/kur-server'
 
-export const revalidate = 300
+// 30 dakika boyunca Vercel Edge CDN'de önbelleklenir (0 ms CPU, 0 Upstash çağrısı)
+export const revalidate = 1800
 
-export async function GET(req: NextRequest) {
-  const ip = getClientIp(req)
-  if (!(await rateLimit(`kur:${ip}`, 90, 60_000))) {
-    return NextResponse.json({ error: 'Çok fazla istek' }, { status: 429 })
-  }
-
+export async function GET() {
   const rates = await getLiveKurServer()
 
   if (!rates.fallback) {
     return NextResponse.json(rates, {
       headers: {
-        'Cache-Control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=60',
+        'Cache-Control': 'public, max-age=900, s-maxage=1800, stale-while-revalidate=3600',
+        'Vercel-CDN-Cache-Control': 'public, s-maxage=1800, stale-while-revalidate=3600',
       },
     })
   }
 
   return NextResponse.json(rates, {
-    headers: { 'Cache-Control': 'public, max-age=60, s-maxage=60, stale-while-revalidate=30' },
+    headers: {
+      'Cache-Control': 'public, max-age=60, s-maxage=120, stale-while-revalidate=300',
+    },
   })
 }

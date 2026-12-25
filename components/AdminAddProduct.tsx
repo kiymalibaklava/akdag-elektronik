@@ -21,7 +21,9 @@ import {
 import { PARA_BIRIMLERI, normalizeParaBirimi } from '@/lib/kur'
 import imageCompression from 'browser-image-compression'
 import { formatFileSize } from './ImageCompressor'
+import PhotoDropzone from './PhotoDropzone'
 import { NEW_KATEGORI_HIYERARSI, type CategoryNode } from '@/lib/categories'
+import { buildBrandIndex, resolveCanonicalBrand } from '@/lib/brand-normalizer'
 
 interface FileEntry {
   file: File
@@ -134,9 +136,8 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
   const altKategoriler = anaCat?.children || []
   const detaylar = altCat?.children || []
 
-  const handleFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = Array.from(e.target.files || [])
-    for (const file of selected.slice(0, 10 - entries.length)) {
+  const processImageFiles = async (selected: File[]) => {
+    for (const file of selected.slice(0, Math.max(0, 10 - entries.length))) {
       if (file.size > 20 * 1024 * 1024) { setError(`"${file.name}" max 20MB.`); continue }
       const preview = URL.createObjectURL(file)
       setEntries(p => [...p, { file, preview, originalSize: file.size, compressing: true }])
@@ -162,7 +163,6 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
           : entry))
       }
     }
-    e.target.value = ''
   }
 
   const removeFile = (preview: string) => {
@@ -183,12 +183,28 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
     const supabase = createClient()
     const fotograflar: string[] = []
     for (const entry of entries) {
-      const path = `urunler/${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`
-      const { error: uploadErr } = await supabase.storage.from('urun-fotograflari').upload(path, entry.file)
+      const isWebp = entry.file.type === 'image/webp' || entry.file.name.toLowerCase().endsWith('.webp')
+      const ext = isWebp ? 'webp' : 'jpg'
+      const path = `urunler/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`
+      const { error: uploadErr } = await supabase.storage.from('urun-fotograflari').upload(path, entry.file, {
+        contentType: isWebp ? 'image/webp' : entry.file.type || 'image/jpeg',
+      })
       if (!uploadErr) {
         const { data } = supabase.storage.from('urun-fotograflari').getPublicUrl(path)
         fotograflar.push(data.publicUrl)
       }
+    }
+
+    // Marka adını mevcut ürünlerle büyük/küçük harf duyarsız eşleştir
+    let canonicalMarka: string | null = marka.trim() || null
+    if (canonicalMarka) {
+      const { data: brandMatches } = await supabase
+        .from('urunler')
+        .select('marka')
+        .ilike('marka', canonicalMarka)
+        .limit(30)
+      const idx = buildBrandIndex((brandMatches || []).map((x: any) => x.marka))
+      canonicalMarka = resolveCanonicalBrand(canonicalMarka, idx).canonical
     }
 
     const stokAdetNum = Math.max(0, parseInt(stokAdedi || '0'))
@@ -221,7 +237,7 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
       kritik_stok: kritikStokNum,
       para_birimi: normalizeParaBirimi(paraBirimi, 'USD'),
       bayi_para_birimi: normalizeParaBirimi(bayiParaBirimi, normalizeParaBirimi(paraBirimi, 'USD')),
-      marka: marka.trim() || null,
+      marka: canonicalMarka,
       model_kodu: modelKodu.trim() || null,
       kullanim_alani: kullanimAlani.trim() || null,
       ...(barkod.trim() ? { barkod: barkod.trim() } : {}),
@@ -729,10 +745,24 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
               >
                 <img src={entry.preview} alt="" className="w-full h-full object-cover" />
                 
-                {index === 0 && (
+                {index === 0 ? (
                   <span className="absolute bottom-1.5 left-1.5 text-[9px] font-bold uppercase tracking-wider bg-black/80 backdrop-blur-sm text-white px-1.5 py-0.5 rounded border border-white/20">
                     Kapak
                   </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEntries(p => {
+                        const target = p[index]
+                        if (!target) return p
+                        return [target, ...p.filter((_, i) => i !== index)]
+                      })
+                    }
+                    className="absolute bottom-1.5 left-1.5 text-[9px] font-bold uppercase tracking-wider bg-black/80 hover:bg-brand-red text-white px-1.5 py-0.5 rounded border border-white/20 opacity-0 group-hover:opacity-100 transition-opacity"
+                  >
+                    Kapak Yap
+                  </button>
                 )}
 
                 {entry.compressing ? (
@@ -763,16 +793,11 @@ export default function AdminAddProduct({ onAdded, initialData }: Props) {
 
         {/* Yükleme Dropzone */}
         {entries.length < 10 && (
-          <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-white/15 hover:border-brand-red/50 bg-[#1A1A1A]/40 hover:bg-brand-red/5 rounded-xl p-5 cursor-pointer transition-all">
-            <div className="w-10 h-10 rounded-full bg-white/5 flex items-center justify-center text-white/40">
-              <Upload size={18} />
-            </div>
-            <div className="text-center">
-              <span className="text-xs font-medium text-white/80 block">Fotoğraf yüklemek için tıklayın veya sürükleyin</span>
-              <span className="text-[11px] text-white/40 block mt-0.5">JPG, PNG, WebP desteklenir (Maks. 20MB)</span>
-            </div>
-            <input type="file" multiple accept="image/*" className="hidden" onChange={handleFiles} />
-          </label>
+          <PhotoDropzone
+            listenWindowPaste
+            onFilesSelected={processImageFiles}
+            remainingSlots={10 - entries.length}
+          />
         )}
       </div>
 

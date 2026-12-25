@@ -188,6 +188,7 @@ export default function ProductSearch({ fullPage = false }: { fullPage?: boolean
                   <Link
                     key={cat.path}
                     href={cat.path}
+                    prefetch={false}
                     onClick={() => setOpen(false)}
                     className="flex items-center justify-between p-2.5 rounded-xl hover:bg-brand-red/5 transition-colors group"
                   >
@@ -221,6 +222,7 @@ export default function ProductSearch({ fullPage = false }: { fullPage?: boolean
                   <Link
                     key={brand}
                     href={`/urunler?marka=${encodeURIComponent(brand)}`}
+                    prefetch={false}
                     onClick={() => setOpen(false)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-brand-red/10 border border-white/10 hover:border-brand-red/30 text-xs font-semibold text-white hover:text-brand-red transition-all group"
                   >
@@ -244,6 +246,7 @@ export default function ProductSearch({ fullPage = false }: { fullPage?: boolean
                   <Link
                     href={`/urun/${product.slug || product.id}`}
                     key={product.id}
+                    prefetch={false}
                     onClick={() => setOpen(false)}
                     className="flex items-center gap-3.5 p-2.5 rounded-xl hover:bg-brand-red/5 transition-colors group"
                   >
@@ -291,6 +294,7 @@ export default function ProductSearch({ fullPage = false }: { fullPage?: boolean
           {/* TÜM SONUÇLARI GÖR DÜĞMESİ */}
           <Link
             href={`/urunler?q=${encodeURIComponent(query.trim())}`}
+            prefetch={false}
             onClick={() => setOpen(false)}
             className="flex items-center justify-center gap-2 p-3.5 bg-white/5 border-t border-white/10 text-brand-red font-display font-bold text-xs tracking-wider uppercase hover:bg-brand-red/10 transition-colors"
           >

@@ -119,6 +119,7 @@ export default function ProductFilters({ markalar, kullanimAlanlari, searchParam
           <li>
             <Link
               href="/urunler"
+              prefetch={false}
               onClick={() => setIsOpen(false)}
               className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-body transition-colors ${
                 slugArray.length === 0
@@ -136,6 +137,7 @@ export default function ProductFilters({ markalar, kullanimAlanlari, searchParam
               <li key={kat.slug}>
                 <Link
                   href={searchParams.marka ? `/urunler/${kat.slug}?marka=${encodeURIComponent(searchParams.marka)}` : `/urunler/${kat.slug}`}
+                  prefetch={false}
                   onClick={() => setIsOpen(false)}
                   className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-body transition-colors ${
                     isActive
@@ -154,6 +156,7 @@ export default function ProductFilters({ markalar, kullanimAlanlari, searchParam
                         <li key={sub.slug}>
                           <Link
                             href={`/urunler/${kat.slug}/${sub.slug}`}
+                            prefetch={false}
                             onClick={() => setIsOpen(false)}
                             className={`block py-1 text-[11px] font-body transition-colors ${
                               isSubActive ? 'text-brand-red font-bold' : 'text-white/50 hover:text-white'

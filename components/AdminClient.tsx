@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef } from 'react'
 import { createClient } from '@/lib/supabase'
-import { LogOut, Package, Users, FileText, ShoppingBag, LayoutDashboard, Layers, Database, Mail, Hammer, Tablet, Wallet } from 'lucide-react'
+import { LogOut, Package, Users, FileText, ShoppingBag, LayoutDashboard, Layers, Database, Mail, Hammer, Tablet, Wallet, FileSpreadsheet } from 'lucide-react'
 import Link from 'next/link'
 import dynamic from 'next/dynamic'
 
@@ -22,6 +22,9 @@ const AdminProposalManager = dynamic(() => import('./AdminProposalManager'), {
   loading: () => <div className="py-10 flex justify-center"><div className="w-8 h-8 border-2 border-white/10 border-t-brand-red rounded-full animate-spin" /></div>
 })
 const AdminWolvoxQueue = dynamic(() => import('./AdminWolvoxQueue'), {
+  loading: () => <div className="py-10 flex justify-center"><div className="w-8 h-8 border-2 border-white/10 border-t-brand-red rounded-full animate-spin" /></div>
+})
+const AdminExcelImporter = dynamic(() => import('./AdminExcelImporter'), {
   loading: () => <div className="py-10 flex justify-center"><div className="w-8 h-8 border-2 border-white/10 border-t-brand-red rounded-full animate-spin" /></div>
 })
 const AdminBayiYonetim = dynamic(() => import('./AdminBayiYonetim'), {
@@ -56,7 +59,7 @@ interface Product {
   fiyat_guncelleme?: string
 }
 
-type Tab = 'dashboard' | 'siparisler' | 'urunler' | 'teklif' | 'bayiler' | 'basvurular' | 'wolvox' | 'kampanya' | 'banner' | 'projeler'
+type Tab = 'dashboard' | 'siparisler' | 'urunler' | 'excel' | 'teklif' | 'bayiler' | 'basvurular' | 'wolvox' | 'kampanya' | 'banner' | 'projeler'
 
 export default function AdminClient({ onSuccess }: AdminClientProps) {
   const [user, setUser] = useState<User | null>(null)
@@ -66,6 +69,7 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
   const [activeTab, setActiveTab] = useState<Tab>('dashboard')
   const [bekleyenSiparis, setBekleyenSiparis] = useState(0)
   const [bekleyenProje, setBekleyenProje] = useState(0)
+  const [bekleyenExcel, setBekleyenExcel] = useState(0)
   const supabase = useRef(createClient()).current
 
   const checkAdmin = async (userId: string): Promise<boolean> => {
@@ -125,6 +129,14 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
 
     const { count: projeCount } = await supabase.from('proje_talepleri').select('id', { count: 'exact', head: true }).eq('durum', 'yeni')
     setBekleyenProje(projeCount || 0)
+
+    try {
+      const { count: excelCount, error: excelErr } = await supabase
+        .from('excel_urun_taslaklari')
+        .select('id', { count: 'exact', head: true })
+        .eq('durum', 'beklemede')
+      if (!excelErr) setBekleyenExcel(excelCount || 0)
+    } catch {}
   }
 
   const handleLogout = async () => {
@@ -179,6 +191,7 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
     { id: 'dashboard' as Tab, label: 'Dashboard', icon: LayoutDashboard },
     { id: 'siparisler' as Tab, label: 'Siparişler', icon: ShoppingBag, badge: bekleyenSiparis },
     { id: 'urunler'   as Tab, label: 'Ürünler',    icon: Package },
+    { id: 'excel'     as Tab, label: 'Excel Aktarım', icon: FileSpreadsheet, badge: bekleyenExcel },
     { id: 'wolvox'    as Tab, label: 'Wolvox Kuyruğu', icon: Database },
     { id: 'teklif'    as Tab, label: 'Teklif Hazırla', icon: FileText },
     { id: 'projeler'  as Tab, label: 'Proje Talepleri', icon: Hammer, badge: bekleyenProje },
@@ -274,6 +287,16 @@ export default function AdminClient({ onSuccess }: AdminClientProps) {
           </div>
         )}
 
+
+        {activeTab === 'excel' && (
+          <AdminExcelImporter
+            onPublished={() => {
+              setRefreshTrigger(prev => prev + 1)
+              loadCounts()
+            }}
+            onPendingCountChange={(n) => setBekleyenExcel(n)}
+          />
+        )}
 
         {activeTab === 'teklif' && <AdminProposalManager />}
         

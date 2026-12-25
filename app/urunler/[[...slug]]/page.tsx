@@ -26,8 +26,11 @@ import { getLiveKurServer } from '@/lib/kur-server'
 import { getSiteUrl } from '@/lib/site-url'
 import { buildCanonicalUrl } from '@/lib/seo-utils'
 
-export const revalidate = 300
+export const revalidate = 3600
 const PER_PAGE = 20
+
+const CATALOG_SNAPSHOT_FIELDS =
+  'id,slug,ad,kategori,alt_kategori,urun_tipi,model_kodu,fotograflar,fiyat,para_birimi,stok_durumu,stok_adedi,marka,kullanim_alani,is_featured,created_at'
 
 function normalizeBrandName(m?: string): string {
   if (!m) return ''
@@ -96,140 +99,37 @@ interface ProductQueryFilters {
   sirala?: string
 }
 
-const getCachedProducts = unstable_cache(
-  async (from: number, to: number, cacheKey: string, filters: ProductQueryFilters) => {
-    const sb = await createServerSupabaseClient()
-    let q = sb.from('urunler').select(PUBLIC_PRODUCT_FIELDS)
-
-    if (filters.q) {
-      q = q.or(`ad.ilike.%${filters.q}%,marka.ilike.%${filters.q}%,model_kodu.ilike.%${filters.q}%`)
-    }
-
-    if (filters.targetNames && filters.targetNames.length > 0) {
-      if (filters.categoryLevel === 1) q = q.in('kategori', filters.targetNames)
-      else if (filters.categoryLevel === 2) q = q.in('alt_kategori', filters.targetNames)
-      else if (filters.categoryLevel === 3) q = q.in('urun_tipi', filters.targetNames)
-    }
-
-    if (filters.marka && filters.marka !== 'tum') {
-      const targetMarka = normalizeBrandName(filters.marka)
-      if (targetMarka === 'ALLEN&HEATH') {
-        q = q.or('marka.ilike.%ALLEN%HEATH%,marka.ilike.%ALLEN%HEALTH%')
-      } else if (targetMarka === 'LD SYSTEMS') {
-        q = q.ilike('marka', '%LD SYSTEM%')
-      } else if (targetMarka === 'MACHTİG') {
-        q = q.or('marka.ilike.%MACHTIG%,marka.ilike.%MACHTİG%,marka.ilike.%MACKTIG%')
-      } else {
-        q = q.ilike('marka', `%${targetMarka}%`)
-      }
-    }
-
-    if (filters.kullanim && filters.kullanim !== 'tum') {
-      q = q.ilike('kullanim_alani', filters.kullanim.trim())
-    }
-
-    const [{ data: rows, error }, kur] = await Promise.all([q.limit(2000), getLiveKurServer()])
-    if (error || !rows) {
-      return { data: [], count: 0 }
-    }
-
-    const getPriceTL = (p: any): number | null => {
-      const rawPrice = Number(p.fiyat)
-      if (!Number.isFinite(rawPrice) || rawPrice <= 0) return null
-      return dovizToTL(rawPrice, p.para_birimi || 'TRY', kur)
-    }
-
-    let list = [...rows]
-
-    // Stok durumu filtresi (stok_durumu ve stok_adedi tutarlı eşleştirme)
-    if (filters.stok && filters.stok !== 'tum') {
-      list = list.filter((p: any) => {
-        const hasQty = typeof p.stok_adedi === 'number' && p.stok_adedi > 0
-        const isOut = p.stok_durumu === 'tukendi' || (typeof p.stok_adedi === 'number' && p.stok_adedi <= 0)
-        if (filters.stok === 'stokta') {
-          return !isOut && (p.stok_durumu === 'stokta' || hasQty)
-        }
-        if (filters.stok === 'siparise_gore') {
-          return p.stok_durumu === 'siparise_gore'
-        }
-        if (filters.stok === 'tukendi') {
-          return isOut
-        }
-        return true
-      })
-    }
-
-    // Gerçek TL cinsinden Min/Max fiyat filtresi (USD/EUR/TRY doğru karşılaştırma)
-    if (filters.min !== null && filters.min !== undefined && !isNaN(filters.min)) {
-      const minVal = filters.min
-      list = list.filter((p: any) => {
-        const tl = getPriceTL(p)
-        return tl !== null && tl >= minVal
-      })
-    }
-    if (filters.max !== null && filters.max !== undefined && !isNaN(filters.max)) {
-      const maxVal = filters.max
-      list = list.filter((p: any) => {
-        const tl = getPriceTL(p)
-        return tl !== null && tl <= maxVal
-      })
-    }
-
-    // Sıralama (Gerçek TL fiyatları + Türkçe alfabetik + Stok önceliği)
-    if (filters.sirala === 'fiyat_artan') {
-      list.sort((a: any, b: any) => {
-        const pA = getPriceTL(a) ?? Infinity
-        const pB = getPriceTL(b) ?? Infinity
-        return pA - pB
-      })
-    } else if (filters.sirala === 'fiyat_azalan') {
-      list.sort((a: any, b: any) => {
-        const pA = getPriceTL(a) ?? -1
-        const pB = getPriceTL(b) ?? -1
-        return pB - pA
-      })
-    } else if (filters.sirala === 'ad_asc') {
-      list.sort((a: any, b: any) => (a.ad || '').localeCompare(b.ad || '', 'tr'))
-    } else if (filters.sirala === 'ad_desc') {
-      list.sort((a: any, b: any) => (b.ad || '').localeCompare(a.ad || '', 'tr'))
-    } else {
-      // Varsayılan: Stokta olanlar her zaman önde, ardından en yeniler
-      list.sort((a: any, b: any) => {
-        const aIn = a.stok_durumu === 'stokta' || (typeof a.stok_adedi === 'number' && a.stok_adedi > 0) ? 1 : 0
-        const bIn = b.stok_durumu === 'stokta' || (typeof b.stok_adedi === 'number' && b.stok_adedi > 0) ? 1 : 0
-        if (bIn !== aIn) return bIn - aIn
-
-        const aQty = typeof a.stok_adedi === 'number' ? a.stok_adedi : -1
-        const bQty = typeof b.stok_adedi === 'number' ? b.stok_adedi : -1
-        if (bQty !== aQty) return bQty - aQty
-
-        const tA = a.created_at ? new Date(a.created_at).getTime() : 0
-        const tB = b.created_at ? new Date(b.created_at).getTime() : 0
-        return tB - tA
-      })
-    }
-
-    const totalCount = list.length
-    const paged = list.slice(from, to + 1)
-
-    return { data: paged, count: totalCount }
-  },
-  ['catalog-products-cache-v3'],
-  { revalidate: 300, tags: ['products'] }
-)
-
-const getCachedFilters = unstable_cache(
+const getCachedCatalogSnapshot = unstable_cache(
   async () => {
-    const supabase = await createServerSupabaseClient()
-    const { data } = await supabase
-      .from('urunler')
-      .select('marka, kullanim_alani')
-      .limit(5000)
+    const sb = await createServerSupabaseClient()
+    // Supabase PostgREST varsayılan 1.000 satır limitini aşmamak için sayfalı çekim (en fazla 6.000 ürün)
+    const rawRows: any[] = []
+    const pageSize = 1000
+    for (let from = 0; from < 6000; from += pageSize) {
+      const { data, error } = await sb
+        .from('urunler')
+        .select(CATALOG_SNAPSHOT_FIELDS)
+        .order('created_at', { ascending: false })
+        .range(from, from + pageSize - 1)
+      if (error || !data || data.length === 0) break
+      rawRows.push(...data)
+      if (data.length < pageSize) break
+    }
+
+    if (rawRows.length === 0) {
+      return { rows: [] as any[], markalar: [] as string[], kullanimAlanlari: [] as string[] }
+    }
+
+    // Next.js 2MB Data Cache limitinin altında kalmak için liste görünümünde yalnızca kapak fotoğrafı saklanır
+    const data = rawRows.map((r) => ({
+      ...r,
+      fotograflar: Array.isArray(r.fotograflar) && r.fotograflar[0] ? [r.fotograflar[0]] : [],
+    }))
 
     const brandMap = new Map<string, string>()
     const kullanimMap = new Map<string, string>()
 
-    for (const r of data || []) {
+    for (const r of data) {
       if (r.marka) {
         const norm = normalizeBrandName(r.marka)
         const key = norm.toLocaleUpperCase('tr-TR')
@@ -245,11 +145,145 @@ const getCachedFilters = unstable_cache(
     const markalar = Array.from(brandMap.values()).sort((a, b) => a.localeCompare(b, 'tr'))
     const kullanimAlanlari = Array.from(kullanimMap.values()).sort((a, b) => a.localeCompare(b, 'tr'))
 
-    return { markalar, kullanimAlanlari }
+    return { rows: data, markalar, kullanimAlanlari }
   },
-  ['product-filters-v2'],
-  { revalidate: 3600 }
+  ['all-public-catalog-v2'],
+  { revalidate: 3600, tags: ['products'] }
 )
+
+function filterAndSortCatalog(
+  allRows: any[],
+  from: number,
+  to: number,
+  filters: ProductQueryFilters,
+  kur: { USD: number; EUR: number; guncelleme: string | null; fallback?: boolean }
+) {
+  let list = allRows.slice()
+
+  if (filters.q) {
+    const needle = filters.q.trim().toLocaleLowerCase('tr-TR')
+    if (needle) {
+      list = list.filter((p: any) => {
+        const ad = String(p.ad || '').toLocaleLowerCase('tr-TR')
+        const marka = String(p.marka || '').toLocaleLowerCase('tr-TR')
+        const model = String(p.model_kodu || '').toLocaleLowerCase('tr-TR')
+        return ad.includes(needle) || marka.includes(needle) || model.includes(needle)
+      })
+    }
+  }
+
+  if (filters.targetNames && filters.targetNames.length > 0) {
+    const targetSet = new Set(filters.targetNames.map((n) => String(n)))
+    if (filters.categoryLevel === 1) {
+      list = list.filter((p: any) => targetSet.has(String(p.kategori || '')))
+    } else if (filters.categoryLevel === 2) {
+      list = list.filter((p: any) => targetSet.has(String(p.alt_kategori || '')))
+    } else if (filters.categoryLevel === 3) {
+      list = list.filter((p: any) => targetSet.has(String(p.urun_tipi || '')))
+    }
+  }
+
+  if (filters.marka && filters.marka !== 'tum') {
+    const targetMarka = normalizeBrandName(filters.marka)
+    if (targetMarka === 'ALLEN&HEATH') {
+      list = list.filter((p: any) => {
+        const m = String(p.marka || '').toUpperCase()
+        return m.includes('ALLEN') && (m.includes('HEATH') || m.includes('HEALTH'))
+      })
+    } else if (targetMarka === 'LD SYSTEMS') {
+      list = list.filter((p: any) => String(p.marka || '').toUpperCase().includes('LD SYSTEM'))
+    } else if (targetMarka === 'MACHTİG') {
+      list = list.filter((p: any) => {
+        const m = String(p.marka || '').toLocaleUpperCase('tr-TR')
+        return m.includes('MACHTIG') || m.includes('MACHTİG') || m.includes('MACKTIG')
+      })
+    } else {
+      const needle = targetMarka.toLocaleLowerCase('tr-TR')
+      list = list.filter((p: any) => String(p.marka || '').toLocaleLowerCase('tr-TR').includes(needle))
+    }
+  }
+
+  if (filters.kullanim && filters.kullanim !== 'tum') {
+    const needle = filters.kullanim.trim().toLocaleLowerCase('tr-TR')
+    list = list.filter((p: any) => String(p.kullanim_alani || '').trim().toLocaleLowerCase('tr-TR') === needle)
+  }
+
+  const getPriceTL = (p: any): number | null => {
+    const rawPrice = Number(p.fiyat)
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return null
+    return dovizToTL(rawPrice, p.para_birimi || 'TRY', kur)
+  }
+
+  // Stok durumu filtresi (stok_durumu ve stok_adedi tutarlı eşleştirme)
+  if (filters.stok && filters.stok !== 'tum') {
+    list = list.filter((p: any) => {
+      const hasQty = typeof p.stok_adedi === 'number' && p.stok_adedi > 0
+      const isOut = p.stok_durumu === 'tukendi' || (typeof p.stok_adedi === 'number' && p.stok_adedi <= 0)
+      if (filters.stok === 'stokta') {
+        return !isOut && (p.stok_durumu === 'stokta' || hasQty)
+      }
+      if (filters.stok === 'siparise_gore') {
+        return p.stok_durumu === 'siparise_gore'
+      }
+      if (filters.stok === 'tukendi') {
+        return isOut
+      }
+      return true
+    })
+  }
+
+  // Gerçek TL cinsinden Min/Max fiyat filtresi (USD/EUR/TRY doğru karşılaştırma)
+  if (filters.min !== null && filters.min !== undefined && !isNaN(filters.min)) {
+    const minVal = filters.min
+    list = list.filter((p: any) => {
+      const tl = getPriceTL(p)
+      return tl !== null && tl >= minVal
+    })
+  }
+  if (filters.max !== null && filters.max !== undefined && !isNaN(filters.max)) {
+    const maxVal = filters.max
+    list = list.filter((p: any) => {
+      const tl = getPriceTL(p)
+      return tl !== null && tl <= maxVal
+    })
+  }
+
+  // Sıralama (Gerçek TL fiyatları + Türkçe alfabetik + Stok önceliği)
+  if (filters.sirala === 'fiyat_artan') {
+    list.sort((a: any, b: any) => {
+      const pA = getPriceTL(a) ?? Infinity
+      const pB = getPriceTL(b) ?? Infinity
+      return pA - pB
+    })
+  } else if (filters.sirala === 'fiyat_azalan') {
+    list.sort((a: any, b: any) => {
+      const pA = getPriceTL(a) ?? -1
+      const pB = getPriceTL(b) ?? -1
+      return pB - pA
+    })
+  } else if (filters.sirala === 'ad_asc') {
+    list.sort((a: any, b: any) => (a.ad || '').localeCompare(b.ad || '', 'tr'))
+  } else if (filters.sirala === 'ad_desc') {
+    list.sort((a: any, b: any) => (b.ad || '').localeCompare(a.ad || '', 'tr'))
+  } else {
+    // Varsayılan: Stokta olanlar her zaman önde, ardından en yeniler
+    list.sort((a: any, b: any) => {
+      const aIn = a.stok_durumu === 'stokta' || (typeof a.stok_adedi === 'number' && a.stok_adedi > 0) ? 1 : 0
+      const bIn = b.stok_durumu === 'stokta' || (typeof b.stok_adedi === 'number' && b.stok_adedi > 0) ? 1 : 0
+      if (bIn !== aIn) return bIn - aIn
+
+      const aQty = typeof a.stok_adedi === 'number' ? a.stok_adedi : -1
+      const bQty = typeof b.stok_adedi === 'number' ? b.stok_adedi : -1
+      if (bQty !== aQty) return bQty - aQty
+
+      const tA = a.created_at ? new Date(a.created_at).getTime() : 0
+      const tB = b.created_at ? new Date(b.created_at).getTime() : 0
+      return tB - tA
+    })
+  }
+
+  return { data: list.slice(from, to + 1), count: list.length }
+}
 
 interface Props {
   params: { slug?: string[] }
@@ -374,12 +408,13 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
     sirala,
   }
 
-  const cacheKey = JSON.stringify({ from, to, ...filters })
-  const [{ data: products, count }, { markalar, kullanimAlanlari }, banners] = await Promise.all([
-    getCachedProducts(from, to, cacheKey, filters) as Promise<any>,
-    getCachedFilters(),
+  const [catalog, kur, banners] = await Promise.all([
+    getCachedCatalogSnapshot(),
+    getLiveKurServer(),
     getActiveBanners(),
   ])
+  const { markalar, kullanimAlanlari } = catalog
+  const { data: products, count } = filterAndSortCatalog(catalog.rows, from, to, filters, kur)
 
   const totalPages = Math.ceil((count || 0) / PER_PAGE)
 
@@ -480,7 +515,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                 {i === crumbs.length - 1 ? (
                   <span className="font-semibold text-white">{c.name}</span>
                 ) : (
-                  <Link href={c.url.replace(baseUrl, '') || '/'} className="hover:text-brand-red transition-colors">
+                  <Link href={c.url.replace(baseUrl, '') || '/'} prefetch={false} className="hover:text-brand-red transition-colors">
                     {c.name}
                   </Link>
                 )}
@@ -527,6 +562,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                     <span>Marka: {filters.marka}</span>
                     <Link
                       href={buildWithoutParam('marka')}
+                      prefetch={false}
                       className="hover:bg-brand-red hover:text-white rounded-full p-0.5 transition-colors"
                       title="Marka Filtresini Kaldır"
                     >
@@ -539,6 +575,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                     <span>Arama: &quot;{filters.q}&quot;</span>
                     <Link
                       href={buildWithoutParam('q')}
+                      prefetch={false}
                       className="hover:text-brand-red rounded-full p-0.5 transition-colors"
                       title="Aramayı Kaldır"
                     >
@@ -551,6 +588,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                     <span>Alan: {filters.kullanim}</span>
                     <Link
                       href={buildWithoutParam('kullanim')}
+                      prefetch={false}
                       className="hover:text-brand-red rounded-full p-0.5 transition-colors"
                       title="Kullanım Alanı Filtresini Kaldır"
                     >
@@ -563,6 +601,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                     <span>{filters.stok === 'stokta' ? 'Sadece Stoktakiler' : filters.stok === 'siparise_gore' ? 'Siparişe Göre' : 'Tükendi'}</span>
                     <Link
                       href={buildWithoutParam('stok')}
+                      prefetch={false}
                       className="hover:bg-emerald-500 hover:text-white rounded-full p-0.5 transition-colors"
                       title="Stok Filtresini Kaldır"
                     >
@@ -575,6 +614,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                     <span>Min: {filters.min.toLocaleString('tr-TR')} ₺</span>
                     <Link
                       href={buildWithoutParam('min')}
+                      prefetch={false}
                       className="hover:text-brand-red rounded-full p-0.5 transition-colors"
                       title="Minimum Fiyatı Kaldır"
                     >
@@ -587,6 +627,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                     <span>Max: {filters.max.toLocaleString('tr-TR')} ₺</span>
                     <Link
                       href={buildWithoutParam('max')}
+                      prefetch={false}
                       className="hover:text-brand-red rounded-full p-0.5 transition-colors"
                       title="Maksimum Fiyatı Kaldır"
                     >
@@ -596,6 +637,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                 )}
                 <Link
                   href={categoryPath}
+                  prefetch={false}
                   className="text-xs font-body text-white/45 hover:text-brand-red underline underline-offset-2 ml-1 transition-colors"
                 >
                   Tümünü Temizle
@@ -634,6 +676,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                 {NEW_KATEGORI_HIYERARSI.map((kat) => (
                   <Link
                     key={kat.slug}
+                    prefetch={false}
                     href={
                       filters.marka
                         ? `/urunler/${kat.slug}?marka=${encodeURIComponent(filters.marka)}`
@@ -657,6 +700,7 @@ export default async function UrunlerPage({ params, searchParams }: Props) {
                   {activeCategory.children.map((child: any) => (
                     <Link
                       key={child.slug}
+                      prefetch={false}
                       href={
                         filters.marka
                           ? `/urunler/${slugArray.join('/')}/${child.slug}?marka=${encodeURIComponent(filters.marka)}`

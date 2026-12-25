@@ -24,8 +24,11 @@ export default function KurGostergesi() {
 
   useEffect(() => {
     fetchKur()
-    // Her 5 dakikada güncelle
-    const interval = setInterval(fetchKur, 5 * 60 * 1000)
+    // Her 30 dakikada bir güncelle; arka plan sekmesinde hiç istek atma
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      fetchKur()
+    }, 30 * 60 * 1000)
     return () => clearInterval(interval)
   }, [fetchKur])
 
